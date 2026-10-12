@@ -43,6 +43,7 @@ struct _PlayerExtra;  /* s_PlayerExtra  (include/game.h) */
 #define SR_INV_SLOTS      8    /* Jill carries 8 */
 #define SR_BOX_SLOTS      48   /* shared item box */
 #define SR_STACK_MAX      250  /* stackable cap (decomp 0xFA) */
+#define SR_RE_ITEM_COUNT  0x4E /* ids 0..0x4D: every id with a real g_ItemImageLookupTable record */
 
 /* RE world units per SH metre. Measured, not guessed: Jill's idle pose spans
  * feet y~0 to head top y=-2793 RE units [recon_re1_formats 5.3], Harry is ~1.7 m
@@ -587,6 +588,14 @@ void Sr_OnShItemRemoved(uint8_t shId, uint8_t count);
 /* Hook H16: save point (SysState_SaveMenu step 0). Returns 1 while SR owns the
  * frame; 0 to let the vanilla save screen proceed (ribbon already spent). */
 int  Sr_SavePointUpdate(void);
+/* SaveScreen_SaveGame step 0: 1 = this write may proceed. Under SR a save
+ * needs a typewriter ribbon (or is a dev/NextFear save); 0 bounces it. */
+int  Sr_SaveAllowed(void);
+/* The memcard write completed: the ribbon owed for it is spent now (RE1
+ * STATE_PERFORM_SAVE), so a cancelled or failed save costs nothing. */
+void Sr_SaveCommitted(void);
+/* Back in gameplay: any typewriter session is over, an unspent ribbon stays. */
+void Sr_SaveSessionEnd(void);
 
 /* Persistence (hook H18). key = "mc<dev>_<file>_<elem>" or "qs<slot>". */
 void Sr_StateSave(const char* key);
@@ -594,6 +603,11 @@ int  Sr_StateLoad(const char* key); /* 0 = no matching record (fingerprint) -> c
 void Sr_DeriveFromSh(void);         /* rebuild RE state from SH items[] (vanilla save, or SR record missing) */
 void Sr_OnAutosave(void);           /* live -> autosave twin */
 void Sr_OnContinue(void);           /* twin -> live */
+/* R9: around the memcard write, put the RE items into SH items[] (SH ids and
+ * counts, equipped gun) so vanilla can use the save; Undo restores the live
+ * SR-shaped items[]. Undo is a no-op when nothing is armed. */
+void Sr_SaveWriteBack(void);
+void Sr_SaveWriteBackUndo(void);
 
 /* =========================================================================
  * 7. UI: GL overlay, message engine, death/title   (owner: ui)
@@ -667,7 +681,7 @@ typedef enum
     SR_SFX_COUNT
 } SrSfx;
 
-int  SrAudio_Init(void);   /* opens the SR mixer; failure = silent, never fatal */
+int  SrAudio_Init(void);   /* arms the SR mixer; the device opens on the first RE sound (failure = silent) */
 void SrAudio_Shutdown(void);
 void SrAudio_Play(SrSfx id);
 void SrAudio_PlayGain(SrSfx id, float gain);

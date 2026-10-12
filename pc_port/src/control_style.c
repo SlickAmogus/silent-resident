@@ -57,7 +57,7 @@ const char* Pc_ControlStyleLabel(int idx)
     return g_ControlStyles[idx].label;
 }
 
-void Pc_ControlStyleSet(int style)
+static void Pc_ControlStyleApply(int style)
 {
     int wasTps = g_DebugThirdPersonCam;
 
@@ -81,9 +81,17 @@ void Pc_ControlStyleSet(int style)
      * Not flagged on tps<->ots so cycling between them doesn't jerk the view. */
     if (!wasTps && g_DebugThirdPersonCam)
         g_TpsCamNeedsReset = 1;
+}
+
+void Pc_ControlStyleSet(int style)
+{
+    if (style < 0 || style >= Pc_ControlStyleCount())
+        style = ControlStyle_Classic;
+    Pc_ControlStyleApply(style);
 
     /* Persist so the choice survives a restart and the launcher reflects it.
      * Mouse capture is managed per-frame in Pc_ControlStyleUpdate. */
+    g_PcConfig.controlStyle = style;
     PcConfig_SaveKeyValue("control_style", Pc_ControlStyleId(style));
 }
 
@@ -194,12 +202,27 @@ void Pc_ControlStyleUpdate(void)
     int          inGameplay;
     int          wantCapture;
 
-    /* RE tank controls only work from the classic camera family. */
-    if (Sr_Active())
+    /* RE tank controls only work from the classic camera family. The override
+     * is never saved: config.cfg keeps the user's style for silentresident=0,
+     * and it comes back whenever SR is off (attract demos included). */
     {
-        if (g_ControlStyle != ControlStyle_Classic)
-            Pc_ControlStyleSet(ControlStyle_Classic);
-        return;
+        static int srForced = 0;
+
+        if (Sr_Active())
+        {
+            if (g_ControlStyle != ControlStyle_Classic)
+                Pc_ControlStyleApply(ControlStyle_Classic);
+            srForced = 1;
+            return;
+        }
+        if (srForced)
+        {
+            srForced = 0;
+            if (g_PcConfig.controlStyle != g_ControlStyle)
+                Pc_ControlStyleApply(g_PcConfig.controlStyle >= 0 && g_PcConfig.controlStyle < Pc_ControlStyleCount()
+                                         ? g_PcConfig.controlStyle
+                                         : ControlStyle_Classic);
+        }
     }
 
     /* Resolve BOTH schemes once; index by the live camera mode each frame so a

@@ -17,7 +17,7 @@ extern "C" {
  * RE item table (sr_item_tables.c), ported from the RE1 PC decomp
  * ========================================================================= */
 
-#define SR_RE_ITEM_COUNT 0x4E /* ids 0..0x4D: every id with a real g_ItemImageLookupTable record */
+/* SR_RE_ITEM_COUNT lives in sr.h: the console validates ids against it too. */
 
 typedef struct
 {
@@ -78,6 +78,7 @@ typedef struct
 
 const SrMapEntry* SrMap_Find(int shId); /* NULL = unmapped (treated as class NONE) */
 int  SrMap_Class(int shId);
+const SrMapEntry* SrMap_FindRe(int reId); /* class-C row for an RE id, NULL = SH has no equivalent */
 
 /* SH texts for class-M items (SH g_ItemDescriptions by id-32, PAL language
  * pack first), converted to the RE font's ASCII: '_' -> ' ', tab indents

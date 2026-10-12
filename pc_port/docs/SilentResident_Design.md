@@ -19,6 +19,24 @@ Sources this design is built on:
 
 All `work/` paths are under `C:/Claude/silenthill-RE/`. The shared API is `pc_port/src/silentresident/sr.h`. Module work orders are in `C:/Claude/silenthill-RE/work/modules.json`.
 
+## Status (2026-10-12)
+
+**Works (built and smoke-booted; gameplay beyond the intro not yet verified in play):**
+- Gate: `silentresident=0` logs only `[SR] disabled by config`. With RE1 data missing SR stays inactive and, by code, opens no audio device and leaves control_2d and the camera style alone (not run yet).
+- Boot with SR active: CHAR11/W10/W12/W13 load from `re1_path`, Jill registers in hires slot 301, the RE title splash shows, and the intro runs with Jill as a puppet. The SR audio device is armed at init and opens on the first RE sound, after the game's SdInit (the 25 s no-input smoke opened none).
+- M1, implemented: tank controls, the gun states 0x12–0x18 (Beretta, shotgun, Python with its own reload frame 0x1C), RE HP and the death stages. While Jill is dying, SH events, menus and saves are blocked.
+- M2/M3, implemented: status screen, item conversion and the key mirror, herbs and mixing, the item box at save points, ink ribbons (spent on a completed write), the sidecar plus the R9 write-back, the autosave twin, the RE death screen and the RE title.
+
+**Untested in play (code only, built clean):**
+- Typewriter save then load, with and without the sidecar, and an SR save loaded with `silentresident=0` (R9 write-back).
+- Ribbon accounting: cancelling the SH save screen, several saves in one visit, refusing a save with no ribbon (it is refused silently, with no on-screen message yet).
+- Death next to a notebook or door. The Python reload timing. Story props (phone, baby) drawn in cutscenes under SR.
+- Enemy grabs (R3), the shotgun pellet path (R4), and BGM ducking.
+
+**Milestones remaining:**
+- M3: an on-screen notice when a save is refused; checking the item viewer (IVM) against RE1.
+- M4: tier-1 tripod cameras (`sr_fixed_cam`), tier-2 authored shots, the RE 8-row typewriter screen (which would replace the SH save screen and the silent refusal), casings and the pickup glint (including the Python's frame-0xC casing), the KAGE blood decal, the death corpse spin, the knife (W11) and the Python model (W14), DAMAGE banks, and interpolating the drawn yaw (R6).
+
 ---
 
 ## 1. Goals
@@ -67,7 +85,7 @@ Each milestone must build and be playable. Work proceeds in priority order insid
    The inventory API comes from the items module (only its inventory core is needed for M1). SH's own Cybil handgun award becomes BERETTA 15 through H14. For testing, console `sr give` adds clips and shells.
 6. RE HP: intercept SH damage, play the RE hurt anim (BODY 1), and run death stages 0–2 (BODY 4 and the slide), then hand off to SH GameOver.
 7. Play RE SFX for footsteps, guns, reload and death, and mute Harry's voice, footsteps and gun sounds.
-8. Suppress PC side channels: quick turn/heal/cycle, TPS/OTS/FPS styles, control_2d, PlayAs and the crosshair.
+8. Suppress PC side channels: quick turn/heal/cycle, TPS/OTS/FPS styles, PlayAs and the crosshair. The camera style is forced to Classic at runtime without saving it, so config.cfg keeps the user's choice. control_2d needs no override: its only reads are in the None/Combat movement path, which `Sr_PlayerTick` replaces.
 
 ### M2: status screen and items
 1. Status screen in the overlay:
@@ -93,7 +111,7 @@ Each milestone must build and be playable. Work proceeds in priority order insid
 1. Ink ribbons:
    - start with 3 (configurable);
    - grant 3 on the first visit to each save location;
-   - "Will you use the INK RIBBON?" spends one, then hands over to the SH save screen.
+   - "Will you use the INK RIBBON?" hands over to the SH save screen. The ribbon is spent when the memcard write completes (RE1 STATE_PERFORM_SAVE), so cancelling costs nothing, and each further save in the same visit costs one more.
 2. The RE death display (stage 3: YOU DIED wavy strip and fades) and the RE title (TITLE.PIX with PRESS ANY BUTTON, then NEW GAME / LOAD GAME). These route back to the SH main menu with the matching entry preselected. A title splash also shows on boot (`sr_title=1`).
 3. The item viewer: IVM rendered offscreen in the overlay with the 64-step intro. The fallback is an enlarged icon.
 4. Optional RE BGM: `bgm_00` indoors and `bgm_13` outdoors, with SH BGM ducked.
@@ -246,7 +264,7 @@ Hooks deliberately NOT added:
 
 As integrated:
 - `Sr_Init` runs before `Pc_PlayAs_Init` (not after the plugins), so an active SR can refuse a play-as skin. Harry's skeleton must stay his own under Jill.
-- Quick save/load (F6/F8) opens the SH memcard screens, so the `saveload.c` hooks already cover it. There is no separate `qs<slot>` key, and quick save does not spend a ribbon.
+- Quick load (F8) opens the SH memcard screen, so the `saveload.c` load hook covers it. Quick save (F6) is refused while SR is active, because RE only saves at a typewriter for a ribbon. `SaveScreen_SaveGame` step 0 also refuses any write that no ribbon is owed for (`Sr_SaveAllowed`), except the dev pause-combo save and the Next Fear save.
 - The footstep scope (audio request R1) brackets both `func_8007B924` calls in `player_control.c`.
 - The custom-map New Game loadout keeps SH's own writes and then calls `Sr_DeriveFromSh`, which moves the guns, ammo and knife into the RE inventory.
 - An attract demo also runs `Sr_NewGame`, because `GameBoot_SavegameInitialize` runs before `SysFlag_DemoActive` is set. This is harmless: New, Load and Continue each re-establish RE state. It cannot be gated on `ProcessFlag_BootDemo`, because the main menu sets that flag before a real New Game's savegame init too.
@@ -356,7 +374,7 @@ Notes:
 | R6 | 30 Hz yaw steps look steppy at 144 fps. | Acceptable for M1 (it is RE-authentic). Later, jill can interpolate the drawn root yaw between ticks. |
 | R7 | Scripted cutscenes move Harry with SH anims Jill doesn't have. | Puppet mode: Jill mimics position and yaw with BODY 0 idle or W walk/run, chosen by `moveSpeed`. Cutscene-specific poses are out of scope. |
 | R8 | Interactions while aiming. | The action press is swallowed for `Event_Update` while behaviour >= 0x12, so aiming doesn't pick up items or open doors. |
-| R9 | Persistence divergence: an SR save loaded without SR, or a vanilla save loaded with SR. | The sidecar is keyed by memcard slot plus a fingerprint. `Sr_DeriveFromSh` is the fallback. At save time (M3), class-C items are written back into SH `items[]` so vanilla still sees ammo and health. |
+| R9 | Persistence divergence: an SR save loaded without SR, or a vanilla save loaded with SR. | The sidecar is keyed by memcard slot plus a fingerprint. `Sr_DeriveFromSh` is the fallback. Done: around the memcard write, `Sr_SaveWriteBack` puts the RE inventory and box into SH `items[]` (SH ids and counts, the equipped gun, boxed key items) and `Sr_SaveWriteBackUndo` restores the live SR-shaped `items[]`. On an SR load the box record wins over a written-back key item. |
 | R10 | The audio device fails under WASAPI exclusive mode. | Log once and run silent. The upgrade path is the PsyCross host-mix hook (camera/audio recon D2). |
 | R11 | Fog veil and per-character fog depth come from `func_80045534`, which SR skips. | jill replicates the bbox and calls `Gfx_FogOverlayQuadDraw` with Harry's `field_6` (render recon §12). |
 | R12 | Freeze-frame capture: the SR UI must not be baked into the pause frame. | The UI draws post-capture, as the existing overlays do. |

@@ -67,6 +67,8 @@ typedef struct
 } SrBgmCh;
 
 static SDL_AudioDeviceID s_dev;
+static int               s_armed;    /* SrAudio_Init ran with SR active */
+static int               s_openTried;
 static int               s_ownsAudioSubsystem;
 static int               s_cacheFullLogged;
 static SrWav             s_cache[SR_AUD_CACHE];
@@ -460,15 +462,15 @@ static void SDLCALL SrAudio_Callback(void* userdata, Uint8* stream, int len)
  * Public API (sr.h section 8)
  * ------------------------------------------------------------------------ */
 
-int SrAudio_Init(void)
+/* The device opens on the first RE sound, not in Sr_Init: Sr_Init runs before
+ * the game's SdInit -> SpuInit (first MainLoop frames), and an SR device holding
+ * the endpoint first would push PsyCross out of audio_mode=exclusive. */
+static int SrAudio_Open(void)
 {
     SDL_AudioSpec want, have;
 
     if (s_dev)
         return 1;
-    /* Design 5: with silentresident = 0 nothing SR-side may exist, not even an idle device. */
-    if (!g_SrCfgEnabled)
-        return 0;
     if (!SDL_WasInit(SDL_INIT_AUDIO))
     {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
@@ -508,6 +510,26 @@ int SrAudio_Init(void)
     return 1;
 }
 
+static int SrAudio_Ready(void)
+{
+    if (s_dev)
+        return 1;
+    if (!s_armed || s_openTried)
+        return 0;
+    s_openTried = 1;
+    return SrAudio_Open();
+}
+
+int SrAudio_Init(void)
+{
+    /* Design 5: with silentresident = 0 nothing SR-side may exist, not even an idle device. */
+    if (!g_SrCfgEnabled)
+        return 0;
+    s_armed     = 1;
+    s_openTried = 0;
+    return 1;
+}
+
 void SrAudio_Shutdown(void)
 {
     int i;
@@ -527,6 +549,8 @@ void SrAudio_Shutdown(void)
     memset(s_bgm, 0, sizeof(s_bgm));
     s_bgmPaused  = 0;
     s_harryScope = 0;
+    s_armed      = 0;
+    s_openTried  = 0;
     if (s_ownsAudioSubsystem)
     {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -542,7 +566,7 @@ void SrAudio_PlayGain(SrSfx id, float gain)
     int32_t      g;
     int          i;
 
-    if (!s_dev || !Sr_Active() || (int)id < 0 || id >= SR_SFX_COUNT)
+    if (!Sr_Active() || (int)id < 0 || id >= SR_SFX_COUNT || !SrAudio_Ready())
         return;
     name = id == SR_SFX_DRY_FIRE ? SrAudio_DryFireName() : s_sfxName[id];
     w    = SrAudio_Get(name);
@@ -613,7 +637,7 @@ void SrAudio_PlayBgm(const char* re1Name, int loop)
     SrBgmCh*     ch = NULL;
     int          i;
 
-    if (!s_dev || !Sr_Active())
+    if (!Sr_Active() || !SrAudio_Ready())
         return;
     w = SrAudio_Get(re1Name);
     if (!w)

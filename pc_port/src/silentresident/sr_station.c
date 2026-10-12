@@ -3,10 +3,14 @@
  * SysState_SaveMenu_Update step 0). RE1 rooms pair a typewriter with an item
  * box, so every SH notebook offers both: ITEM BOX opens the shared box,
  * TYPEWRITER asks for an INK RIBBON (check_typewriter 0x0041bed0: gm31 with a
- * ribbon, gm30 without) and on Yes spends one and lets the vanilla SH save
- * screen run (handoff: the native save menu is the accepted fallback until the
- * RE 8-row screen lands in M4). The first visit to each save location also
- * yields INK RIBBON x3, SH having no ribbon pickups of its own. */
+ * ribbon, gm30 without) and on Yes lets the vanilla SH save screen run
+ * (handoff: the native save menu is the accepted fallback until the RE 8-row
+ * screen lands in M4). The ribbon is only owed at that point: RE1 spends it in
+ * STATE_PERFORM_SAVE (SaveLoadScreen.cpp ~:1101, use_room_action_item), so it
+ * is taken when the memcard write completes and a cancelled or failed save
+ * costs nothing. Each further save in the same visit owes another ribbon. The
+ * first visit to each save location also yields INK RIBBON x3, SH having no
+ * ribbon pickups of its own. */
 
 #include "game.h"
 #include "bodyprog/bodyprog.h"
@@ -38,6 +42,9 @@ static struct
     uint8_t  stage;
     uint8_t  serial;
     uint32_t lastFrame;
+    uint8_t  session;  /* the SH save screen was opened from a typewriter */
+    uint8_t  owed;     /* a ribbon is due when the current write completes */
+    uint8_t  freeSave; /* dev pause-combo save: no ribbon rule */
 } s_st;
 
 static void StationLeave(void)
@@ -64,11 +71,22 @@ int Sr_SavePointUpdate(void)
         return 0;
     /* Debug pause-combo saves carry location 0; they stay a dev tool. */
     if (g_MapEventParam == 0)
+    {
+        s_st.freeSave = 1;
         return 0;
+    }
     /* H16 runs every frame of step 0; a gap in frames means a fresh visit. */
     if (s_st.lastFrame + 1 != g_SrFrame && s_st.lastFrame != g_SrFrame)
         s_st.stage = SR_ST_ENTER;
     s_st.lastFrame = g_SrFrame;
+
+    /* A save made mid-death would hold Jill's hp 0 twin; RE1 cannot save
+     * while dying either. */
+    if (SrCtl_IsDead())
+    {
+        StationLeave();
+        return 1;
+    }
 
     switch (s_st.stage)
     {
@@ -141,19 +159,15 @@ int Sr_SavePointUpdate(void)
 
                 if (k >= 0)
                 {
-                    /* Commit (upstream): one ribbon per save. */
-                    if (g_SrInv.slot[k].qty > 0)
-                        g_SrInv.slot[k].qty--;
-                    if (g_SrInv.slot[k].qty == 0)
-                        SrItems_RemoveSlot(k);
-                    g_SrInv.saveCounter = (uint16_t)(g_SrInv.saveCounter < 99 ? g_SrInv.saveCounter + 1 : 99);
+                    s_st.session = 1;
+                    s_st.owed    = 1;
                     /* The ribbon question replaces SH's own first-visit "save?" prompt. */
                     Savegame_EventFlagSet(EventFlag_SeenSaveScreen);
                     SrCore_ReleaseWorld();
                     SrPad_Prime();
                     g_Controller0->clickedBtnFlags = 0;
                     s_st.stage = SR_ST_SAVE;
-                    SH_DBG("[SR] station: INK RIBBON used, handing over to the SH save screen");
+                    SH_DBG("[SR] station: INK RIBBON owed, handing over to the SH save screen");
                     return 0;
                 }
             }
@@ -173,4 +187,47 @@ int Sr_SavePointUpdate(void)
 
     Sr_RunMenuFrame();
     return 1;
+}
+
+int Sr_SaveAllowed(void)
+{
+    if (!Sr_Active() || s_st.owed || s_st.freeSave)
+        return 1;
+    /* The end-of-game Next Fear save comes from the results screen, not a
+     * typewriter. */
+    if (g_SavegamePtr->locationId == SaveLocationId_NextFear)
+        return 1;
+    if (s_st.session && !SrCtl_IsDead() && SrItems_Find(SR_IT_INK_RIBBON) >= 0)
+    {
+        s_st.owed = 1;
+        return 1;
+    }
+    SH_DBG("[SR] station: save refused (no INK RIBBON owed for this write)");
+    return 0;
+}
+
+void Sr_SaveCommitted(void)
+{
+    int k;
+
+    if (!s_st.owed)
+        return;
+    s_st.owed = 0;
+    k         = SrItems_Find(SR_IT_INK_RIBBON);
+    if (k < 0)
+        return;
+    /* Commit (upstream ConsumeSaveRibbon): one ribbon per completed save. */
+    if (g_SrInv.slot[k].qty > 0)
+        g_SrInv.slot[k].qty--;
+    if (g_SrInv.slot[k].qty == 0)
+        SrItems_RemoveSlot(k);
+    g_SrInv.saveCounter = (uint16_t)(g_SrInv.saveCounter < 99 ? g_SrInv.saveCounter + 1 : 99);
+    SH_DBG("[SR] station: save written, INK RIBBON spent");
+}
+
+void Sr_SaveSessionEnd(void)
+{
+    s_st.session  = 0;
+    s_st.owed     = 0;
+    s_st.freeSave = 0;
 }

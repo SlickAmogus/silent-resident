@@ -11,7 +11,11 @@
  * game: those fall back to Sr_DeriveFromSh.
  *
  * Byte layout is explicit little-endian so the file is the same on every
- * build; nothing read from it is ever used as a pointer or an unchecked index. */
+ * build; nothing read from it is ever used as a pointer or an unchecked index.
+ *
+ * The memcard save itself also carries an SH-readable copy of the RE items
+ * (Sr_SaveWriteBack, design R9) so that silentresident=0, or a lost sidecar,
+ * still finds Harry's guns, ammo and healing items. */
 
 #include "game.h"
 #include "bodyprog/bodyprog.h"
@@ -66,10 +70,21 @@ static void PutSlot(uint8_t* p, const SrSlot* s)
 
 static void GetSlot(const uint8_t* p, SrSlot* s)
 {
+    const SrMapEntry* e;
+
     s->reId  = p[0] < SR_RE_ITEM_COUNT ? p[0] : 0;
     s->qty   = p[1];
     s->shId  = p[2];
     s->flags = p[3];
+    /* A class-M record's shId is written straight into SH items[] when it
+     * leaves the box, so it must be a mirrored id whose proxy is this reId;
+     * anything else is a damaged record and the whole slot goes. */
+    if (s->shId != 0)
+    {
+        e = SrMap_Find(s->shId);
+        if (!e || e->cls != SR_CLS_M || e->reId != s->reId)
+            s->reId = 0;
+    }
     if (s->reId == 0)
         memset(s, 0, sizeof(*s));
 }
@@ -321,13 +336,133 @@ static void StripClassC(void)
 
 static void ApplyLive(const SrInventory* inv, int hp, int poison)
 {
+    int i;
+
     g_SrInv = *inv;
     SrMenu_ResetAll();
     StripClassC();
+    /* The R9 write-back put boxed class-M items into the saved items[] so a
+     * vanilla load can still use them; under SR the box record wins, or
+     * Reconcile would read them as carried and pull them out of the box. */
+    for (i = 0; i < SR_BOX_SLOTS; i++)
+    {
+        if (g_SrInv.box[i].shId != 0)
+            SrSh_RemoveMirror(g_SrInv.box[i].shId);
+    }
     SrItems_Reconcile();
     g_SrPlayer.poison = (uint8_t)poison;
-    SrCtl_SetHp(hp > 0 ? hp : SR_MAX_HP);
+    /* hp <= 0 is a save written mid-death (or a damaged record): reviving at
+     * full health would turn the save into a way out of dying. */
+    SrCtl_SetHp(hp > 0 ? hp : 1);
     SrCtl_SyncWeaponModel();
+}
+
+/* ---- R9: SH-readable copy of the RE inventory at save time ------------------- */
+
+static struct
+{
+    int             armed;
+    s_InventoryItem items[INV_ITEM_COUNT_MAX];
+    u8              slotCount;
+    u8              equipped;
+} s_wb;
+
+static int WbFind(u8 shId)
+{
+    int i;
+
+    for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
+    {
+        if (g_SavegamePtr->items[i].id_0 == shId)
+            return i;
+    }
+    return -1;
+}
+
+static int WbFree(void)
+{
+    return WbFind((u8)InvItemId_Empty);
+}
+
+/* Appends or merges one RE record as its SH item. Weapons and the knife are
+ * single items in SH, so a second copy is not added. */
+static u8 WbPut(const SrSlot* s)
+{
+    const SrMapEntry* e;
+    int               k, count;
+
+    if (s->reId == 0)
+        return 0;
+    if (s->shId != 0)
+    {
+        /* Carried mirrors are already in items[]; boxed ones are not. */
+        if (!SrSh_Has(s->shId) && (k = WbFree()) >= 0)
+        {
+            g_SavegamePtr->items[k].id_0    = s->shId;
+            g_SavegamePtr->items[k].count_1 = 1;
+        }
+        return s->shId;
+    }
+    e = SrMap_FindRe(s->reId);
+    if (!e)
+        return 0;
+    count = e->qtyRule == SR_QTY_MAX ? 1 : s->qty;
+    if (count <= 0 && !SrTab_IsWeapon(s->reId))
+        return 0;
+    k = WbFind(e->shId);
+    if (k >= 0)
+    {
+        if (!SrTab_IsWeapon(s->reId))
+        {
+            count += g_SavegamePtr->items[k].count_1;
+            g_SavegamePtr->items[k].count_1 = (u8)(count > 255 ? 255 : count);
+        }
+        return e->shId;
+    }
+    k = WbFree();
+    if (k < 0)
+    {
+        SH_DBG("[SR] persist: SH items[] full, re=0x%02X not written back", s->reId);
+        return 0;
+    }
+    g_SavegamePtr->items[k].id_0    = e->shId;
+    g_SavegamePtr->items[k].count_1 = (u8)(count > 255 ? 255 : count);
+    return e->shId;
+}
+
+void Sr_SaveWriteBack(void)
+{
+    int i;
+    u8  eq;
+
+    if (!Sr_Active() || s_wb.armed)
+        return;
+    memcpy(s_wb.items, g_SavegamePtr->items, sizeof(s_wb.items));
+    s_wb.slotCount = g_SavegamePtr->inventorySlotCount;
+    s_wb.equipped  = g_SavegamePtr->equippedWeapon;
+    s_wb.armed     = 1;
+
+    for (i = 0; i < g_SrInv.used && i < SR_INV_SLOTS; i++)
+    {
+        eq = WbPut(&g_SrInv.slot[i]);
+        if (i == g_SrInv.equipped && eq != 0 && g_SrInv.slot[i].shId == 0 && SrTab_IsWeapon(g_SrInv.slot[i].reId))
+            g_SavegamePtr->equippedWeapon = eq;
+    }
+    for (i = 0; i < SR_BOX_SLOTS; i++)
+        WbPut(&g_SrInv.box[i]);
+    g_SavegamePtr->inventorySlotCount = func_8004F190(g_SavegamePtr);
+    SH_DBG("[SR] persist: items[] written back for the memcard save (slots %d, equipped %d)",
+           g_SavegamePtr->inventorySlotCount, g_SavegamePtr->equippedWeapon);
+}
+
+void Sr_SaveWriteBackUndo(void)
+{
+    if (!s_wb.armed)
+        return;
+    memcpy(g_SavegamePtr->items, s_wb.items, sizeof(s_wb.items));
+    g_SavegamePtr->inventorySlotCount = s_wb.slotCount;
+    g_SavegamePtr->equippedWeapon     = s_wb.equipped;
+    s_wb.armed                        = 0;
 }
 
 /* ---- public entry points -------------------------------------------------------- */

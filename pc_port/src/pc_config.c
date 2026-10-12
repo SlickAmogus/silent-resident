@@ -1483,11 +1483,6 @@ else if (strcmp(key, "enable_plugins") == 0)
 
     fclose(f);
 
-    /* RE tank controls own the stick under Silent Resident; screen-relative 2D
-     * movement would fight them. */
-    if (g_SrCfgEnabled)
-        g_PcConfig.control2d = 0;
-
     /* Configs from before flashlight_mode existed carry only the legacy
      * pp/shadows keys. pp+shadows was the pre-calibration per-pixel look, so
      * it maps to Modern + Shadows — those users keep the flashlight they had. */

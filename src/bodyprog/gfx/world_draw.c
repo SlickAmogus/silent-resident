@@ -1591,8 +1591,11 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
          * further below), so it needs its own no-cast flag — otherwise his gun/
          * pipe/flashlight throws a flashlight shadow even though his body doesn't. */
         { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 1; }
-        /* Jill's gun is her joint-14 EMW mesh; Harry's held model would float at his hidden hand. */
-        if (!srJill)
+        /* Jill's gun is her joint-14 EMW mesh; Harry's held weapon would float at
+         * his hidden hand. Story props (phone, baby, bottle, blood pack,
+         * Aglaophotis) have no Jill counterpart, so they still draw. */
+        if (!srJill || g_WorldGfxWork.heldItem.itemId < InvItemId_KitchenKnife ||
+            g_WorldGfxWork.heldItem.itemId > InvItemId_HyperBlaster)
 #endif
         WorldGfx_HeldItemDraw();
 #ifdef SH_PC_PORT

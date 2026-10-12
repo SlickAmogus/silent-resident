@@ -12,6 +12,7 @@
 #include "sh_log.h"
 #include "pc_config.h"
 #include "pc_rando.h"
+#include "silentresident/sr.h"
 
 #include <SDL.h>
 
@@ -110,6 +111,9 @@ void Pc_QuickSaveLoadUpdate(void)
     {
         if (curSave && !prevSave && Pc_QuickSave_BossActive()) {
             SH_DBG_ECHO("Can't quick save during a boss fight");
+        } else if (curSave && !prevSave && Sr_Active()) {
+            /* RE saves only at a typewriter, for an INK RIBBON. */
+            SH_DBG_ECHO("Silent Resident: save at a typewriter");
         } else if (curSave && !prevSave) {
             SH_DBG("[QUICK] opening save screen (%s)", g_PcConfig.keyQuickSave);
             SysWork_SavegameUpdatePlayer();

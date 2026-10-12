@@ -132,7 +132,7 @@ int SrInv_BoxPut(SrSlot s)
 {
     int k = SrInv_BoxFree();
 
-    if (k < 0 || s.reId == 0)
+    if (k < 0 || s.reId == 0 || s.reId >= SR_RE_ITEM_COUNT)
         return 0;
     g_SrInv.box[k] = s;
     return 1;
@@ -140,7 +140,7 @@ int SrInv_BoxPut(SrSlot s)
 
 int SrItems_Add(SrSlot s)
 {
-    if (s.reId == 0)
+    if (s.reId == 0 || s.reId >= SR_RE_ITEM_COUNT)
         return 0;
     if (SrInv_AddCarried(s.reId, s.qty, s.shId))
         return 1;

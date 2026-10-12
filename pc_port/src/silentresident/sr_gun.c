@@ -38,7 +38,8 @@ static const SrGunInfo kGun[3] = {
 /* Up/down aim tilt when no target is in front (Duke horiz 164/36 vs 100). */
 #define SR_AIM_TILT        Q12_ANGLE(20.0f)
 #define SR_SHOT_CONE       0x100 /* host adaptation: soft aim cone for an unlocked shot */
-#define SR_RELOAD_HANDGUN  0x11
+#define SR_RELOAD_HANDGUN  0x11 /* fire_beretta_fx: fire_consume_ammo_stack frame */
+#define SR_RELOAD_PYTHON   0x1C /* fire_weapon_fx ITEM_COLT_PYTHON_MAG 0x00459090 */
 #define SR_PITCH_MIN       Q12_ANGLE(33.75f) /* Player_CombatUpdate's clamp */
 #define SR_PITCH_MAX       Q12_ANGLE(146.25f)
 
@@ -534,7 +535,7 @@ static void SrGun_Lower(void)
     }
 }
 
-/* player_behavior_18_hold_fire 0x00458ec0 + fire_beretta_fx: reload. Frame
+/* player_behavior_18_hold_fire 0x00458ec0 + fire_weapon_fx: reload. Frame
  * checks read the frame BEFORE Joint_move. */
 static void SrGun_Reload(int w)
 {
@@ -557,6 +558,18 @@ static void SrGun_Reload(int w)
                 if (a->frame == 0x0F)
                     SrItems_ReloadEquipped();
                 SrAudio_Play(SR_SFX_SHELL_RELOAD);
+            }
+        }
+        else if (w == SR_WPN_PYTHON)
+        {
+            /* The cylinder fills 11 frames after the Beretta's magazine, so a
+             * hit in between cancels it empty. Play3DSnd(1, 9, 0xa) is bank 1
+             * slot 9 of the magnum bank: the same wav as the dry click. The
+             * frame-0xc ejected-case billboard has no SR renderer yet. */
+            if (a->frame == SR_RELOAD_PYTHON)
+            {
+                SrItems_ReloadEquipped();
+                SrAudio_Play(SR_SFX_DRY_FIRE);
             }
         }
         else if (a->frame == SR_RELOAD_HANDGUN)

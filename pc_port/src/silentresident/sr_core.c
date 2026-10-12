@@ -57,8 +57,11 @@ void Sr_Init(void)
         jillOk = SrJill_Init();
     g_SrAssetsOk = dataOk && jillOk;
 
-    /* Missing audio only silences RE sounds; it never disables SR. */
-    audioOk = SrAudio_Init();
+    /* Missing audio only silences RE sounds; it never disables SR. Without the
+     * RE1 data SR is off, and an open SDL device would be a difference from
+     * plain pc-port. The device itself opens lazily (SrAudio_Init only arms
+     * it), after the game's SpuInit has claimed its own output. */
+    audioOk = g_SrAssetsOk ? SrAudio_Init() : 0;
 
     if (g_SrAssetsOk)
         SrCtl_Reset();
@@ -181,6 +184,12 @@ int Sr_GameplayFrame(void)
     if (!Sr_Active())
         return 0;
 
+    /* Gameplay again means any save screen is closed: no ribbon stays owed and
+     * items[] must be back in SR's shape even if a write never reached its
+     * completion hook. */
+    Sr_SaveSessionEnd();
+    Sr_SaveWriteBackUndo();
+
     /* Back in gameplay after an RE death went to GameOver: the continue path
      * reloaded the world, so restart the RE player from what SH restored. */
     if (g_SrPlayer.deathStage >= 3)
@@ -222,6 +231,17 @@ int Sr_GameplayFrame(void)
             SrCtl_GameplayTick();
         }
         SrUi_Tick();
+    }
+
+    /* SrHealth_Mirror keeps SH health above zero, so neither Player_IsBusy nor
+     * the health <= 0 gate below this hook sees Jill dying: without this a
+     * notebook, door or touch trigger could save or load mid-death. The world
+     * keeps running (RE1 does not freeze for the fall); only SH's events and
+     * menus stop. Stage 3 has already set SysState_GameOver. */
+    if (g_SrPlayer.deathStage >= 1)
+    {
+        SrCore_SwallowSh();
+        return 1;
     }
 
     if (SrCore_MenuPost())
@@ -332,7 +352,7 @@ int Sr_ConsoleCmd(const char* args, char* out, int outSize)
         long   qty = 1;
         SrSlot slot;
 
-        if (end == s || id <= 0 || id > 0xFF)
+        if (end == s || id <= 0 || id >= SR_RE_ITEM_COUNT)
         {
             snprintf(out, (size_t)outSize, "sr give: bad item id");
             return 1;

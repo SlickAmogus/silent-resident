@@ -2398,6 +2398,20 @@ void SaveScreen_SaveGame(void) // 0x801E6B18
     switch (g_GameWork.gameStateSteps[1])
     {
         case 0:
+#ifdef SH_PC_PORT
+            if (Sr_Active())
+            {
+                if (!Sr_SaveAllowed())
+                {
+                    g_GameWork.gameStateSteps[0] = 1;
+                    g_SysWork.counters_1C[1]     = 0;
+                    g_GameWork.gameStateSteps[1] = 0;
+                    g_GameWork.gameStateSteps[2] = 0;
+                    break;
+                }
+                Sr_SaveWriteBack();
+            }
+#endif
             g_SaveScreen_State = SaveScreenState_Save;
             saveEntry          = MemCard_SaveMetadataGet(g_SelectedDeviceId, g_SelectedFileIdx, g_Savegame_SelectedElementIdx);
 
@@ -2428,6 +2442,9 @@ void SaveScreen_SaveGame(void) // 0x801E6B18
             switch (MemCard_LastMemCardResultGet())
             {
                 default:
+#ifdef SH_PC_PORT
+                    Sr_SaveWriteBackUndo();
+#endif
                     g_GameWork.gameStateSteps[0] = 1;
                     g_SysWork.counters_1C[1]     = 0;
                     g_GameWork.gameStateSteps[1] = 0;
@@ -2454,11 +2471,17 @@ void SaveScreen_SaveGame(void) // 0x801E6B18
                     break;
 
                 case MemCardResult_FileIoComplete:
+#ifdef SH_PC_PORT
+                    /* The card has the vanilla-readable copy; live state goes
+                     * back to SR's shape before anything snapshots it. */
+                    Sr_SaveWriteBackUndo();
+#endif
                     g_GameWork.autosave = g_GameWork.savegame;
 #ifdef SH_PC_PORT
                     if (Sr_Active())
                     {
                         char key[32];
+                        Sr_SaveCommitted();
                         SaveScreen_SrKey(key, sizeof(key));
                         Sr_StateSave(key);
                         Sr_OnAutosave();
@@ -2466,6 +2489,9 @@ void SaveScreen_SaveGame(void) // 0x801E6B18
 #endif
 
                 default:
+#ifdef SH_PC_PORT
+                    Sr_SaveWriteBackUndo();
+#endif
                     g_GameWork.gameStateSteps[0] = 1;
                     g_SysWork.counters_1C[1]     = 0;
                     g_GameWork.gameStateSteps[1] = 0;

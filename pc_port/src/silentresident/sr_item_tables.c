@@ -349,6 +349,25 @@ const SrMapEntry* SrMap_Find(int shId)
     return NULL;
 }
 
+/* Reverse lookup for the R9 write-back: the first class-C row that produces
+ * reId. RE-only ids SH has no item for fall back to the nearest SH meaning
+ * (any herb heals like a health drink, the 0x04 Python is the rifle). */
+const SrMapEntry* SrMap_FindRe(int reId)
+{
+    size_t i;
+
+    if (reId == SR_IT_PYTHON)
+        reId = 0x05;
+    else if (SrTab_IsHerb(reId) && reId != SR_IT_MIX_GR)
+        reId = SR_IT_GREEN_HERB;
+    for (i = 0; i < sizeof(kShMap) / sizeof(kShMap[0]); i++)
+    {
+        if (kShMap[i].cls == SR_CLS_C && kShMap[i].reId == reId)
+            return &kShMap[i];
+    }
+    return NULL;
+}
+
 int SrMap_Class(int shId)
 {
     const SrMapEntry* e = SrMap_Find(shId);
