@@ -11,6 +11,7 @@
  * is built around (0,0). These 2D prims are added directly (no GTE/nclip), so
  * there is no backface culling: quad winding is irrelevant. */
 #include "game.h"
+#include "silentresident/sr.h"
 #include "pc_config.h"
 #include "control_style.h"
 
@@ -117,6 +118,7 @@ void Pc_CrosshairDraw(void)
     int      buf, n, i;
 
     if (!g_PcConfig.crosshair) return;
+    if (Sr_Active()) return;
     if (g_ControlStyle != ControlStyle_Tps && g_ControlStyle != ControlStyle_Ots && g_ControlStyle != ControlStyle_Fps) return;
     if (g_GameWork.gameState != GameState_InGame) return;
     /* Settled gameplay only — no reticle over cutscenes, menus, or the map. */

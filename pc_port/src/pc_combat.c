@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <SDL2/SDL.h>
+#include "silentresident/sr.h"
 #include <PsyX/PsyX_public.h> /* PsyX_LookupGameControllerMapping / RawControllerBindHeld */
 #include "game.h"
 #include "pc_pick.h"
@@ -610,6 +611,10 @@ void Pc_ExtraActionsUpdate(void)
 
     g_PcInputFrame++; /* frame identity for the edge caches — see g_PcInputFrame */
 
+    /* RE has no quick turn/heal/weapon cycle: the status screen is the only way. */
+    if (Sr_Active())
+        return;
+
     static int          s_actGen = -1;
     if (s_padCycle[0] == -2 || s_actGen != g_PcBindsGen) {
         const ControlScheme* sc[2];
@@ -681,6 +686,12 @@ void Pc_RearLookUpdate(void)
     extern int          g_PcQuickOptionsActive;
     const Uint8*        keys;
     int                 sch, held;
+
+    if (Sr_Active())
+    {
+        g_PcRearLookActive = 0;
+        return;
+    }
 
     static int          s_rlGen = -1;
     if (s_pad[0] == -2 || s_rlGen != g_PcBindsGen) {

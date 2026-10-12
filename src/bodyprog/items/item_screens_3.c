@@ -15,6 +15,7 @@
 #include "pc_modern_mesh.h"
 #include "pc_item_unq.h" /* Pc_ItemUnq_FromItemId: itemId -> UNQ file index */
 #include "sh_log.h"
+#include "silentresident/sr.h"
 #include "pc_big_tmd.h" /* Pc_BigTmd_Resolve at the FS_BUFFER_5/8 consumers */
 #endif
 
@@ -4619,6 +4620,14 @@ void Inventory_AddSpecialItem(u8 itemId, u8 itemCount) // 0x80054CAC
             g_SavegamePtr->pickedUpItemCount++;
             break;
     }
+
+#ifdef SH_PC_PORT
+    /* After the pickup counters so ranking stays vanilla; converted items live in RE only. */
+    if (Sr_Active() && Sr_OnShItemAdded(itemId, itemCount))
+    {
+        return;
+    }
+#endif
 
     g_SavegamePtr->items[g_SavegamePtr->inventorySlotCount].id_0    = itemId;
     g_SavegamePtr->items[g_SavegamePtr->inventorySlotCount].count_1 = itemCount;

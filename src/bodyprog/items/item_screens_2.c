@@ -16,6 +16,7 @@
 
 #ifdef SH_PC_PORT
 #include "pc_inventory_mouse.h"
+#include "silentresident/sr.h"
 #include "pc_mouse_cursor.h"
 #endif
 
@@ -1523,6 +1524,12 @@ bool Player_ItemRemove(u8 itemId, u8 count) // 0x8004EE94
                     g_SavegamePtr->items[i].id_0       = InvItemId_Empty;
                     g_SavegamePtr->inventorySlotCount = func_8004F190(g_SavegamePtr);
                 }
+#ifdef SH_PC_PORT
+                if (Sr_Active())
+                {
+                    Sr_OnShItemRemoved(itemId, count);
+                }
+#endif
                 break;
         }
 

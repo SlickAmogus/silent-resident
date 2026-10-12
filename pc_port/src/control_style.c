@@ -7,6 +7,7 @@
  * persisted back to config. The registry is published (control_styles) on boot
  * so the launcher lists exactly what this build supports. */
 #include "game.h"
+#include "silentresident/sr.h"
 #include "bodyprog/bodyprog.h"
 #include "bodyprog/sys/joy.h"
 #include "sh_log.h"
@@ -192,6 +193,14 @@ void Pc_ControlStyleUpdate(void)
     int          curKey, curPad;
     int          inGameplay;
     int          wantCapture;
+
+    /* RE tank controls only work from the classic camera family. */
+    if (Sr_Active())
+    {
+        if (g_ControlStyle != ControlStyle_Classic)
+            Pc_ControlStyleSet(ControlStyle_Classic);
+        return;
+    }
 
     /* Resolve BOTH schemes once; index by the live camera mode each frame so a
      * classic<->altcam switch takes effect immediately. */

@@ -2054,6 +2054,10 @@ void DbgOverlay_Render(void)
      * under the Yes/No box, which it opens for its reset. */
     { extern void Pc_BindPanel_Draw(void); Pc_BindPanel_Draw(); }
 
+    /* Silent Resident status/box/messages/death/title: native 320x240 RE UI,
+     * under the Yes/No box. Inert (no GL calls) when SR is off. */
+    { extern void SrUi_Draw(void); SrUi_Draw(); }
+
     { extern void Pc_ConfirmDialog_Draw(void); Pc_ConfirmDialog_Draw(); }
 
     /* Console is hidden once fully slid off-screen (toggled by `~`); the ring

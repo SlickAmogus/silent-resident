@@ -41,6 +41,7 @@
 #include <PsyX/PsyX_public.h>
 #include <PsyX/PsyX_backend.h>
 #include <PsyX/common/glad.h>
+#include "silentresident/sr.h"
 
 /* Null device differs by platform: NUL on Windows, /dev/null on POSIX. */
 #ifdef _WIN32
@@ -1391,6 +1392,11 @@ int main(int argc, char* argv[])
     { extern void Font_ApplyRegionPatches(void); Font_ApplyRegionPatches(); }
     { extern void Pc_LangInit(void); Pc_LangInit(); }
 
+    /* Needs config, the gamedata path and SDL; returns early (touching
+     * nothing) when silentresident=0 or RE1 data is missing. Before PlayAs so
+     * an active SR can keep Harry's own skeleton under Jill. */
+    Sr_Init();
+
     /* Play-as character (config player_character): retargets Harry's
      * CHARA_FILE_INFOS row before the boot-time WorldGfx_HarryCharaLoad. */
     { extern void Pc_PlayAs_Init(void); Pc_PlayAs_Init(); }
@@ -1464,6 +1470,7 @@ int main(int argc, char* argv[])
     { extern void Pc_Ra_Shutdown(void); Pc_Ra_Shutdown(); }
     { extern void Pc_Plugins_Shutdown(void); Pc_Plugins_Shutdown(); }
     Pc_Discord_Shutdown();
+    Sr_Shutdown();
     PsyX_Shutdown();
 
     return 0;

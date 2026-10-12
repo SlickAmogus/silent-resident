@@ -9,6 +9,7 @@
 #include "lang_text.h" /* menu translations + width for recentred entries */
 #include "pc_title_style.h"
 #include "main/fileinfo.h" /* g_GameRegion: PAL repositions the achievements hint */
+#include "silentresident/sr.h"
 #endif
 
 #include <psyq/libetc.h>
@@ -78,6 +79,10 @@ s8* D_800BCDE0;
 void GameState_MainMenu_Update(void) // 0x8003AB28
 {
 #ifdef SH_PC_PORT
+    if (Sr_Active() && Sr_TitleUpdate())
+    {
+        return;
+    }
     /* The old "auto-start" block that lived here ran the entire boot pipeline
      * (savegame init, map DLL load, STREAM.BIN load, FS wait, memcard disable)
      * on the first menu frame for any non-map0_s00 config — but never switched
@@ -216,6 +221,17 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
                     g_MainMenu_SelectedEntry++;
                 }
             }
+
+#ifdef SH_PC_PORT
+            /* The RE title's NEW GAME / LOAD GAME choice lands on the matching SH entry. */
+            if (g_SrTitleRequest != 0)
+            {
+                g_MainMenu_SelectedEntry = (g_SrTitleRequest == 2 && (g_MainMenu_VisibleEntryFlags & (1 << MainMenuEntry_Load)))
+                                               ? MainMenuEntry_Load
+                                               : MainMenuEntry_Start;
+                g_SrTitleRequest = 0;
+            }
+#endif
 
             g_MainMenu_VisibleEntryFlags |= g_MainMenu_VisibleEntryFlags << MainMenuEntry_Count;
 
@@ -365,6 +381,12 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
                         if (g_GameWork.autosave.playerHealth > Q12(0.0f))
                         {
                             g_GameWork.savegame = g_GameWork.autosave;
+#ifdef SH_PC_PORT
+                            if (Sr_Active())
+                            {
+                                Sr_OnContinue();
+                            }
+#endif
                         }
                         else
                         {

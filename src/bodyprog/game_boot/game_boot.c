@@ -3,6 +3,7 @@
 #include "sh_log.h"
 #include <stdio.h>
 #include "map_registry.h"
+#include "silentresident/sr.h"
 #endif
 
 #include <psyq/libetc.h>
@@ -46,6 +47,14 @@ void GameBoot_SavegameInitialize(s8 overlayId, s32 difficulty) // 0x800350BC
     }
 
     Game_SavegameResetPlayer();
+#ifdef SH_PC_PORT
+    /* Also runs for an attract demo (before SysFlag_DemoActive is set). Harmless:
+     * every way back into play (New/Load/Continue) re-establishes RE state. */
+    if (Sr_Active())
+    {
+        Sr_NewGame();
+    }
+#endif
 }
 
 void GameBoot_PlayerInit(void) // 0x80035178
@@ -205,6 +214,13 @@ void GameBoot_MapLoad(s32 mapIdx) // 0x8003521C
                (int)g_SavegamePtr->inventorySlotCount,
                (int)g_SysWork.playerCombat.weaponInventoryIdx);
         fflush(g_ShDebugLog);
+
+        /* Moves the loadout's guns, ammo and knife out of SH items[] into the
+         * RE inventory, exactly as for a vanilla save loaded under SR. */
+        if (Sr_Active())
+        {
+            Sr_DeriveFromSh();
+        }
     }
     /* Switch the active map overlay header to the requested map. */
     MapRegistry_Load(mapIdx);

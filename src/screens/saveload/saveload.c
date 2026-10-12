@@ -12,6 +12,14 @@
 #include "screens/saveload.h"
 
 #ifdef SH_PC_PORT
+#include <stdio.h>
+#include "silentresident/sr.h"
+
+/* The RE inventory sidecar is keyed by the same memcard slot the SH save used. */
+static void SaveScreen_SrKey(char* out, size_t size)
+{
+    snprintf(out, size, "mc%d_%d_%d", (int)g_SelectedDeviceId, (int)g_SelectedFileIdx, (int)g_Savegame_SelectedElementIdx);
+}
 #include "lang_text.h" /* Pc_LangMenuText/Width - centre the drawn string, not the English one */
 #endif
 
@@ -2447,6 +2455,15 @@ void SaveScreen_SaveGame(void) // 0x801E6B18
 
                 case MemCardResult_FileIoComplete:
                     g_GameWork.autosave = g_GameWork.savegame;
+#ifdef SH_PC_PORT
+                    if (Sr_Active())
+                    {
+                        char key[32];
+                        SaveScreen_SrKey(key, sizeof(key));
+                        Sr_StateSave(key);
+                        Sr_OnAutosave();
+                    }
+#endif
 
                 default:
                     g_GameWork.gameStateSteps[0] = 1;
@@ -2516,6 +2533,18 @@ void SaveScreen_LoadSave(void) // 0x801E6DB0
                 break;
             }
 
+#ifdef SH_PC_PORT
+            /* The loaded s_Savegame is live now, which the sidecar fingerprint needs. */
+            if (Sr_Active())
+            {
+                char key[32];
+                SaveScreen_SrKey(key, sizeof(key));
+                if (!Sr_StateLoad(key))
+                {
+                    Sr_DeriveFromSh();
+                }
+            }
+#endif
             g_SaveScreen_MemCardStateTextTimer = 300;
             g_SysWork.counters_1C[1]           = 0;
             g_GameWork.gameStateSteps[0]++;
@@ -2535,6 +2564,12 @@ void SaveScreen_Continue(void) // 0x801E6F38
 
             D_800A97D7             = 1;
             g_GameWork.autosave = g_GameWork.savegame;
+#ifdef SH_PC_PORT
+            if (Sr_Active())
+            {
+                Sr_OnAutosave();
+            }
+#endif
 
             GameBoot_PlayerInit();
 

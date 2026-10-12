@@ -56,3 +56,15 @@ pc_port/launcher/**/bin/
 # pc_port/docs/Render_Backends.md for where to get a build (and which builds
 # actually contain the Vulkan backend).
 pc_port/angle/
+
+# Silent Resident: the user's own RE1 data is proprietary and is read at runtime only
+gamedata/re1/
+**/gamedata/re1/
+re1/
+*.EMD
+*.EMW
+*.IVM
+*.PIX
+# SR item-state sidecar written next to the exe
+sr_state.bin
+sr_state.bin.tmp

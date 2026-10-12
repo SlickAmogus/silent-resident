@@ -244,6 +244,13 @@ Hooks deliberately NOT added:
 - The flashlight toggle.
 - The debug pause save combo.
 
+As integrated:
+- `Sr_Init` runs before `Pc_PlayAs_Init` (not after the plugins), so an active SR can refuse a play-as skin. Harry's skeleton must stay his own under Jill.
+- Quick save/load (F6/F8) opens the SH memcard screens, so the `saveload.c` hooks already cover it. There is no separate `qs<slot>` key, and quick save does not spend a ribbon.
+- The footstep scope (audio request R1) brackets both `func_8007B924` calls in `player_control.c`.
+- The custom-map New Game loadout keeps SH's own writes and then calls `Sr_DeriveFromSh`, which moves the guns, ammo and knife into the RE inventory.
+- An attract demo also runs `Sr_NewGame`, because `GameBoot_SavegameInitialize` runs before `SysFlag_DemoActive` is set. This is harmless: New, Load and Continue each re-establish RE state. It cannot be gated on `ProcessFlag_BootDemo`, because the main menu sets that flag before a real New Game's savegame init too.
+
 ## 8. Module responsibilities
 
 The files each module owns are listed in `modules.json`.

@@ -2395,6 +2395,15 @@ void MainLoop(void) // 0x80032EE0
             Pc_ConsoleFmvUpdate();
         }
 
+        /* After every PC input post-process so the RE pad latches the final
+         * controller this frame's state update will also read. */
+        {
+            extern int  Sr_Active(void);
+            extern void Sr_FrameBegin(void);
+            if (Sr_Active())
+                Sr_FrameBegin();
+        }
+
 #endif
 
         if (MainLoop_ShouldWarmReset() == 2)

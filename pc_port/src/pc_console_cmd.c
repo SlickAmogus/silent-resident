@@ -37,6 +37,7 @@
  *                          LOGA RESET / LOGB RESET restarts the counter
  */
 #include "game.h"
+#include "silentresident/sr.h"
 #include "pc_mod_registry.h"
 #include "bodyprog/bodyprog.h"
 #include "bodyprog/game_boot/game_boot.h"
@@ -1424,6 +1425,16 @@ void Pc_ConsoleExec(const char* line)
 
     if (cmd[0] == '\0') {
         return;
+    } else if (strcmp(cmd, "SR") == 0) {
+        /* The console types upper case; Sr_ConsoleCmd's words are lower case. */
+        char low[128];
+        char out[256];
+        int  k;
+        for (k = 0; arg[k] != '\0' && k < (int)sizeof(low) - 1; k++)
+            low[k] = (arg[k] >= 'A' && arg[k] <= 'Z') ? (char)(arg[k] + 32) : arg[k];
+        low[k] = '\0';
+        Sr_ConsoleCmd(low, out, (int)sizeof(out));
+        cprintf("%s", out);
     } else if (strcmp(cmd, "QUIT") == 0) {
         SH_DBG("[CONSOLE] quit");
         exit(0);

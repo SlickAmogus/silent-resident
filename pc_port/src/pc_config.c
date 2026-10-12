@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include "xa_player.h"
 #include "sh_log.h"
+#include "silentresident/sr.h"
 
 static float PcCfg_ClampF(float v, float lo, float hi)
 {
@@ -928,6 +929,37 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.movementOriginal = (atoi(value) != 0);
         }
+        else if (strcmp(key, "silentresident") == 0)
+        {
+            g_SrCfgEnabled = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "re1_path") == 0)
+        {
+            strncpy(g_SrCfgRe1Path, value, sizeof(g_SrCfgRe1Path) - 1);
+            g_SrCfgRe1Path[sizeof(g_SrCfgRe1Path) - 1] = 0;
+        }
+        else if (strcmp(key, "sr_scale_pct") == 0)
+        {
+            int v = atoi(value);
+            g_SrCfgScalePct = (v < 25) ? 25 : ((v > 400) ? 400 : v);
+        }
+        else if (strcmp(key, "sr_fixed_cam") == 0)
+        {
+            g_SrCfgFixedCam = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "sr_title") == 0)
+        {
+            g_SrCfgTitle = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "sr_start_ribbons") == 0)
+        {
+            int v = atoi(value);
+            g_SrCfgStartRibbons = (v < 0) ? 0 : ((v > 250) ? 250 : v);
+        }
+        else if (strcmp(key, "sr_debug") == 0)
+        {
+            g_SrCfgDebug = (atoi(value) != 0);
+        }
         else if (strcmp(key, "cross_region_languages") == 0)
         {
             g_PcConfig.crossRegionLanguages = (atoi(value) != 0);
@@ -1450,6 +1482,11 @@ else if (strcmp(key, "enable_plugins") == 0)
     }
 
     fclose(f);
+
+    /* RE tank controls own the stick under Silent Resident; screen-relative 2D
+     * movement would fight them. */
+    if (g_SrCfgEnabled)
+        g_PcConfig.control2d = 0;
 
     /* Configs from before flashlight_mode existed carry only the legacy
      * pp/shadows keys. pp+shadows was the pre-calibration per-pixel look, so

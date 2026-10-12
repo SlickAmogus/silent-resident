@@ -80,6 +80,7 @@ static void Player_CrashHandler(int sig) {
 #include "pc_timing.h"
 #include "pc_config.h"
 #include "pc_grab_guard.h"
+#include "silentresident/sr.h"
 #include "main/fileinfo.h" /* g_GameRegion — EUR overlay pointer rebase */
 
 /* Called above their definitions. Without a prototype in scope Clang
@@ -890,6 +891,13 @@ void Player_Update(s_SubCharacter* player, s_AnmHeader* anmHdr, GsCOORDINATE2* c
         }
 
 #ifdef SH_PC_PORT
+        /* Both control branches end here, so a frame Sr_PlayerTick skipped is a
+         * script-owned (puppet) frame. */
+        if (Sr_Active())
+        {
+            Sr_PlayerPostUpdate(player, extra);
+        }
+
         /* OTS/TPS full-body movement: Player_AnimUpdate poses the lower body from
          * player->model.anim and the upper body from extra->model.anim separately.
          * The upper-body state machine (Player_UpperBodyUpdate, run just above in
@@ -937,7 +945,7 @@ void Player_Update(s_SubCharacter* player, s_AnmHeader* anmHdr, GsCOORDINATE2* c
          * Called ONLY in classic; the free-aim (OTS/TPS/FPS) shim owns the aim pose
          * and re-implements the pieces it needs below, keeping the two camera
          * families fully isolated. */
-        if (!g_DebugThirdPersonCam)
+        if (!g_DebugThirdPersonCam && !Sr_Active())
         {
             func_8007D090(player, extra, coords);
         }
@@ -1585,7 +1593,12 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
     g_SavegamePtr->healthSaturation -= g_DeltaTime;
     g_SavegamePtr->healthSaturation = CLAMP(g_SavegamePtr->healthSaturation, Q12(0.0f), Q12(300.0f));
 
+#ifdef SH_PC_PORT
+    /* RE HP is authoritative under SR; SH regen would desync the mirror. */
+    if (g_SavegamePtr->healthSaturation != Q12(0.0f) && !Sr_Active())
+#else
     if (g_SavegamePtr->healthSaturation != Q12(0.0f))
+#endif
     {
         g_SysWork.playerWork.player.health += g_DeltaTime;
         g_SysWork.playerWork.player.health  = CLAMP(g_SysWork.playerWork.player.health, Q12(0.0f), Q12(100.0f));
@@ -1616,6 +1629,13 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
     switch (playerExtra.state)
     {
         case PlayerState_Idle:
+#ifdef SH_PC_PORT
+            if (Sr_Active())
+            {
+                Sr_PlayerTick(player, extra);
+                break;
+            }
+#endif
             playerProps.moveSpeed = Q12(0.0f);
             func_8005545C(&playerAngles);
             playerProps.quickTurnHeadingAngle = playerAngles.vy;
@@ -1663,6 +1683,12 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
         case PlayerState_None:
         case PlayerState_Combat:
 #ifdef SH_PC_PORT
+            if (Sr_Active())
+            {
+                Sr_PlayerTick(player, extra);
+                break;
+            }
+
             /* movement_original=1 (default): run the PSX lower-body state machine
              * state machine instead of the PC movement shim below. This is the
              * authored 36-state system — acceleration toward speed-zone maxima,
@@ -2809,7 +2835,11 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                  * with moveDistance which isn't set on PC. */
                 {
                     q19_12 savedSpeed = D_800C4550;
+                    if (Sr_Active())
+                        SrAudio_SetHarrySfxScope(1);
                     func_8007B924(player, extra);
+                    if (Sr_Active())
+                        SrAudio_SetHarrySfxScope(0);
                     D_800C4550 = savedSpeed;
                 }
 
@@ -9406,7 +9436,16 @@ void Player_LowerBodyUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0x8
             break;
     }
 
+#ifdef SH_PC_PORT
+    /* Footstep ids are shared with NPCs, so SR mutes them only inside Harry's scope. */
+    if (Sr_Active())
+        SrAudio_SetHarrySfxScope(1);
     func_8007B924(player, extra);
+    if (Sr_Active())
+        SrAudio_SetHarrySfxScope(0);
+#else
+    func_8007B924(player, extra);
+#endif
 }
 
 void func_8007B924(s_SubCharacter* player, s_PlayerExtra* extra) // 0x8007B924
@@ -9961,6 +10000,8 @@ void func_8007C0D8(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINATE2* 
              * because IPD ground type isn't always resolved. Triggering a fall
              * with unreliable data causes Harry to clip through the floor. */
             && D_800C4590.surface.groundType != 0
+            /* Jill has no SH fall states; gravity still drops the body. */
+            && !Sr_Active()
 #endif
         )
         {
@@ -10045,6 +10086,13 @@ void Player_ReceiveDamage(s_SubCharacter* player, s_PlayerExtra* extra) // 0x800
         player->damage.amount = Q12(0.0f);
         return;
     }
+
+#ifdef SH_PC_PORT
+    if (Sr_Active() && Sr_ReceiveDamage(player, extra))
+    {
+        return;
+    }
+#endif
 
     switch (g_SysWork.playerWork.extra.state)
     {

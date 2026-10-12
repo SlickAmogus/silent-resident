@@ -2,6 +2,7 @@
 /* "Dark Harry" easter egg. See pc_dark_harry.h for what it is and how to
  * remove it. Nothing in here is original-game behaviour. */
 #include "pc_dark_harry.h"
+#include "silentresident/sr.h"
 
 #include "game.h"
 
@@ -312,6 +313,10 @@ const char* Pc_DarkHarry_Spawn(void)
     /* A continue, taken the moment he appears, so the death he is walking
      * toward costs the player nothing but the walk back. */
     g_GameWork.autosave = g_GameWork.savegame;
+    if (Sr_Active())
+    {
+        Sr_OnAutosave();
+    }
 
     SH_LOG("[DARKHARRY] appeared at (%d,%d,%d), player at (%d,%d,%d), %d units out",
            FP_FROM(s_pos.vx, Q12_SHIFT), FP_FROM(s_pos.vy, Q12_SHIFT), FP_FROM(s_pos.vz, Q12_SHIFT),

@@ -22,6 +22,7 @@
  */
 
 #include <stdlib.h>
+#include "silentresident/sr.h"
 #include <string.h>
 
 #include "game.h"
@@ -761,6 +762,14 @@ int Pc_PlayAs_SetByIndex(int idx, int save)
 
     if (idx < 0 || idx >= PLAYAS_COUNT)
     {
+        return 0;
+    }
+
+    /* Jill is drawn over Harry's hidden skeleton, and the camera, flashlight and
+     * fog depth read that skeleton, so it must stay Harry's own. */
+    if (idx != 0 && Sr_Active())
+    {
+        SH_DBG("[PLAYAS] ignored under Silent Resident: playing as Jill");
         return 0;
     }
 

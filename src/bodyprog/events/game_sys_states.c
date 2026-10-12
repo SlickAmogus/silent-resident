@@ -27,6 +27,7 @@ extern s_WorldEnvWork g_WorldEnvWork;
 #ifdef SH_PC_PORT
 #include "pc_pick.h"
 #include "pc_dark_harry.h"
+#include "silentresident/sr.h"
 #endif
 #include "bodyprog/events/radio.h"
 #include "bodyprog/demo.h"
@@ -375,6 +376,11 @@ void GameState_InGame_Update(void) // 0x80038BD4
             func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
 #endif
             Chara_Flag8Clear(&g_SysWork.playerWork.player);
+#ifdef SH_PC_PORT
+            if (Sr_Active())
+                Sr_CombatUpdate(&g_SysWork.playerWork.player);
+            else
+#endif
             Player_CombatUpdate(&g_SysWork.playerWork, g_SysWork.playerBoneCoords);
             func_8008A3AC(&g_SysWork.playerWork.player);
         }
@@ -428,6 +434,11 @@ void SysState_Gameplay_Update(void) // 0x80038BD4
     player = &g_SysWork.playerWork.player;
 
 #ifdef SH_PC_PORT
+    if (Sr_Active() && Sr_GameplayFrame())
+    {
+        return;
+    }
+
     /* Randomizer settings panel (opened by tapping Map): while it is up, freeze
      * the world and hand it input. Returning here skips Event_Update + every
      * transition below, so nothing ticks and no state change fires. */
@@ -573,7 +584,12 @@ void SysState_Gameplay_Update(void) // 0x80038BD4
     {
         return;
     }
+#ifdef SH_PC_PORT
+    /* SR opens its own status screen from Sr_GameplayFrame. */
+    else if (!Sr_Active() && (g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.item))
+#else
     else if (g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.item)
+#endif
     {
         SysWork_StateSetNext(SysState_StatusMenu);
     }
@@ -1375,6 +1391,10 @@ void func_8003A16C(void) // 0x8003A16C
         SysWork_SavegameUpdatePlayer();
 
         g_GameWork.autosave = g_GameWork.savegame;
+#ifdef SH_PC_PORT
+        if (Sr_Active())
+            Sr_OnAutosave();
+#endif
     }
 }
 
@@ -1395,6 +1415,12 @@ void SysState_SaveMenu_Update(void) // 0x8003A230
     switch (g_SysWork.sysStateSteps[0])
     {
         case 0:
+#ifdef SH_PC_PORT
+            if (Sr_Active() && Sr_SavePointUpdate())
+            {
+                return;
+            }
+#endif
             SysWork_SavegameUpdatePlayer();
 
             if (Savegame_EventFlagGet(EventFlag_SeenSaveScreen) ||
@@ -1510,6 +1536,13 @@ void SysState_GameOver_Update(void) // 0x8003A52C
     s32       tipIdx;
     s32       randTipVal;
     u16*      temp_a0;
+
+#ifdef SH_PC_PORT
+    if (Sr_Active() && Sr_GameOverUpdate())
+    {
+        return;
+    }
+#endif
 
     switch (g_SysWork.sysStateSteps[0])
     {

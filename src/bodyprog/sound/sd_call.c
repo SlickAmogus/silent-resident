@@ -505,6 +505,18 @@ u8 Sd_PlaySfx(u16 sfxId, q0_7 balance, u8 vol) // 0x80046048
         PsyX_SPUAL_ClearNextKeyOnAzimuth();
     }
     g_Pc_SfxAzimuthValid = 0;
+
+    /* Harry's voice/gun sounds that RE replaces. After the azimuth claim, and
+     * the claim is undone so no other voice inherits this sound's angle. */
+    {
+        extern int Sr_Active(void);
+        extern int SrAudio_ShSfxFilter(u16 sfxId);
+        if (Sr_Active() && SrAudio_ShSfxFilter(sfxId))
+        {
+            PsyX_SPUAL_ClearNextKeyOnAzimuth();
+            return NO_VALUE;
+        }
+    }
 #endif
 
     audioIdx = sfxId - Sfx_Base;

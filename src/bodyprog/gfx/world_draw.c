@@ -6,6 +6,7 @@
 #include "pc_config.h"
 #include "pc_big_lm.h"
 #include "pc_playas.h"
+#include "silentresident/sr.h"
 #ifdef SH_PC_PORT
 #include "main/fileinfo.h" /* g_GameRegion — PAL BG_ETC material-UV relocation */
 #endif
@@ -1568,6 +1569,11 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
 {
     CVECTOR tintColor = { 0 };
     s16     ret;
+#ifdef SH_PC_PORT
+    /* Only the real player skeleton becomes Jill; other Harry draws (e.g. Dark
+     * Harry) keep their own bones and stay Harry. */
+    int     srJill = Sr_Active() && charaId == Chara_Harry && boneCoords == g_SysWork.playerBoneCoords;
+#endif
 
     // Check if character is valid.
     if (charaId == Chara_None)
@@ -1585,6 +1591,8 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
          * further below), so it needs its own no-cast flag — otherwise his gun/
          * pipe/flashlight throws a flashlight shadow even though his body doesn't. */
         { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 1; }
+        /* Jill's gun is her joint-14 EMW mesh; Harry's held model would float at his hidden hand. */
+        if (!srJill)
 #endif
         WorldGfx_HeldItemDraw();
 #ifdef SH_PC_PORT
@@ -1694,6 +1702,11 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
      * the one place both are in scope. */
     { extern int g_PcCharaPrimProbe, g_PcCharaPrimProbeActive;
       g_PcCharaPrimProbeActive = (g_PcCharaPrimProbe != 0 && charaId == g_PcCharaPrimProbe); }
+    if (srJill)
+    {
+        SrJill_Draw(&g_OrderingTable0[g_ActiveBufferIdx], arg2);
+    }
+    else
 #endif
     func_80045534(&g_WorldGfxWork.registeredCharaModels[charaId]->skeleton, &g_OrderingTable0[g_ActiveBufferIdx], arg2,
                   boneCoords, Q8_TO_Q12(CHARA_FILE_INFOS[charaId].field_6), ret, CHARA_FILE_INFOS[charaId].field_8);
