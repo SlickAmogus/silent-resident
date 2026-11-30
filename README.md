@@ -54,7 +54,7 @@ If your RE1 files live somewhere else, point `re1_path` in `config.cfg` at the f
 
 ### 4. Play
 
-Run `SilentHillPC.exe`, wait for the Resident Evil title, and choose **NEW GAME**. You start in Room 302 with a Beretta, a shotgun, ammo, a green herb and ink ribbons. More supplies are in the item box. Save at the notebook in the room.
+Run `SilentHillPC.exe`. After the logos you land on the Resident Evil title, which replaces Silent Hill's main menu. Choose **NEW GAME** to go straight into the hospital, or **LOAD GAME** to pick a save. You start in Room 302 with a Beretta, a shotgun, ammo, a green herb and ink ribbons. More supplies are in the item box. Save at the notebook in the room.
 
 - **Camera:** the default is Silent Hill's classic camera. Press **F9** (or click the right stick) to cycle third person, over the shoulder, first person and back to classic. This lasts for the session and is never saved to your config.
 - **Finishing Silent Hill enemies:** stand next to a knocked-down Silent Hill enemy and press fire (without aiming) or action to stamp on it.

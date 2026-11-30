@@ -166,7 +166,8 @@ extern SrUiDeath g_SrUiDeath;
 typedef struct
 {
     int     active;
-    int     done;
+    int     option; /* 0 PRESS ANY BUTTON, 1 NEW GAME, 2 LOAD GAME */
+    int     resume; /* option to reopen on: a cancelled LOAD comes back to LOAD */
     int32_t fade;
 } SrUiSplash;
 

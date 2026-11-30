@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "fmv/fmv_player.h"
 #include "sh_log.h"
+#include "silentresident/sr.h"
 #endif
 
 #include <psyq/libetc.h>
@@ -67,6 +68,10 @@ void GameState_MovieIntro_Update(void) // 0x801E279C
     }
 #endif
 
+#ifdef SH_PC_PORT
+    /* Silent Resident goes from the logos straight to its RE title. */
+    if (!Sr_Active())
+#endif
     open_main((g_GameWorkConst->config.extraOptionsEnabled & (1 << 0)) ? FILE_XA_C2_20670 : FILE_XA_C1_20670, 0);
     Game_StateSetNext(GameState_MainMenu);
 

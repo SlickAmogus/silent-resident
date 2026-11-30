@@ -88,6 +88,8 @@ typedef struct SrZombieTag
     int16_t biteTick;
     int16_t stuckTicks;
     int16_t grabCd;       /* ticks before this zombie may grab again */
+    int8_t  spinDir;      /* wall steering: -1/1 while turning off an obstacle */
+    uint8_t spinOk;       /* free-moving ticks while steering */
     int16_t kickedBack;   /* ticks of slide away after being kicked off a leg */
     int32_t accX, accZ;   /* Q12 translation owed to collision this frame */
     int32_t grabX, grabZ; /* Q12 grab point */
@@ -114,6 +116,7 @@ static SrZombieModel s_model[SR_Z_VARIANTS];
 static SrZombie      s_z[SR_Z_MAX];
 static int           s_ready;
 static int           s_grabber = -1;   /* zombie index holding Jill */
+static SrZombie*     s_lastSpawned;
 static int16_t       s_jillAttackTimer; /* player attackTimer: a regrab within 150 ticks is short */
 static uint8_t       s_jillPhase;
 static uint8_t       s_jillAnimIdx;
@@ -416,7 +419,39 @@ static int z_spawn(int home, int32_t x, int32_t y, int32_t z0, int angle, int pr
     npc->collision.cylinder.radius    = Sr_ReToQ12(z->variant == 1 ? 322 : 422);
     npc->collision.cylinder.field_2   = Q12(0.23f);
     z_sync_npc(z);
+    s_lastSpawned = z;
     return 1;
+}
+
+/* A zombie placed inside furniture or a wall cannot take a step: try a short
+ * one each way through the same mover it walks with (which also sees the
+ * other characters) and reject the spot when most of them are blocked. A spot
+ * against one wall still leaves three ways open. */
+static int z_spot_free(SrZombie* z)
+{
+    static const int8_t d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+    s_SubCharacter*     npc     = z_npc(z);
+    VECTOR3             home    = npc->position;
+    int                 blocked = 0, i;
+
+    for (i = 0; i < 4; i++)
+    {
+        s_CollisionResult res;
+        int32_t           step = Q12(0.15f);
+        int32_t           got;
+
+        npc->position     = home;
+        npc->moveSpeed    = 0;
+        npc->fallSpeed    = 0;
+        npc->headingAngle = npc->rotation.vy;
+        func_8005CB20(npc, &res, (q3_12)(d[i][0] * step), (q3_12)(d[i][1] * step));
+        got = abs(npc->position.vx - home.vx) + abs(npc->position.vz - home.vz);
+        if (got * 2 < step)
+            blocked++;
+    }
+    npc->position  = home;
+    npc->fallSpeed = 0;
+    return blocked < 3;
 }
 
 /* ---- per-room spawning ------------------------------------------------- */
@@ -578,6 +613,11 @@ static int z_spawn_room(int room, int count)
             continue;
         if (!z_spawn(room, x, y, zz, z_rand() & 0xFFF, 0))
             break;
+        if (!z_spot_free(s_lastSpawned))
+        {
+            z_free(s_lastSpawned);
+            continue;
+        }
         spawned++;
     }
     SH_DBG("[SR] zombies: room %d spawned %d of %d (%d floor spots)", room, spawned, count, nc);
@@ -686,7 +726,8 @@ static void z_jill_tick(SrZombie* z)
             {
                 if (s_jillAnimIdx == 2 || s_jillAnimIdx == 8)
                     g_SrPlayer.angle = (int16_t)((g_SrPlayer.angle + 0x800) & 0xFFF);
-                s_jillAttackTimer = 150;
+                if (s_jillAttackTimer == 0)
+                    s_jillAttackTimer = 150;
                 s_grabber             = -1;
                 s_jillPhase           = 0;
                 g_SrPlayer.behavior   = SR_BHV_IDLE;
@@ -754,10 +795,6 @@ static int z_try_grab(SrZombie* z)
     if (s_grabber >= 0 || z->knock || z->grabCd > 0 || g_SrPlayer.deathStage != 0 || SrItems_MenuOpen() ||
         g_SrPlayer.puppet)
         return 0;
-    /* A crawler re-grabs from where it was kicked off, inside its own reach,
-     * so without a pause Jill went straight from one bite to the next. */
-    if (s_jillAttackTimer > 120)
-        return 0;
     if (z_dist_re(z) > range || !z_facing_player(z, half) || !z_los(z))
         return 0;
 
@@ -815,8 +852,10 @@ static void z_grab(SrZombie* z)
             break;
         case 3:
         {
-            uint16_t raw  = g_SrPad.raw;
-            int      mash = ((raw & SR_RAW_DIRS) ? 3 : 0) + ((raw & 0x00FC) ? 2 : 0);
+            /* reduce_attack_time_by_btn_press (EC:1481): new presses only, the
+             * four face buttons; a held stick used to free Jill in 0.6 s. */
+            uint16_t edge = g_SrPad.rawEdge;
+            int      mash = ((edge & SR_RAW_DIRS) ? 3 : 0) + ((edge & 0x00F0) ? 2 : 0);
 
             z_move(z, 0);
             if (z->biteTick-- <= 0)
@@ -895,6 +934,13 @@ static void z_sight(SrZombie* z)
 
     if (z->aware || g_SrPlayer.deathStage != 0)
         return;
+    /* SR: RE rooms are small enough that the cone always found Jill; in SH's
+     * larger rooms a zombie facing away wandered for 10 s with her close by. */
+    if (t == 0 && z_dist_re(z) < 4100 && z_los(z))
+    {
+        z->aware = 1;
+        return;
+    }
     if (t < 4)
     {
         if (z_dist_re(z) < SR_Z_SIGHT_RE && z_facing_player(z, 1512) && z_los(z))
@@ -1000,9 +1046,29 @@ static void z_act(SrZombie* z)
             z_move(z, 0);
             if (z->anim.frame == 8 || z->anim.frame == 29)
                 z_sound(z, (z->anim.frame == 8) ? SR_SFX_Z_STEP_L : SR_SFX_Z_STEP_R);
-            if (z->weaveLeft > 0)
+            /* entity_update_wander_turn (EC:381): pressed against something for
+             * 60 ticks, turn one way at turn speed until it walks freely again. */
+            if (z->spinDir != 0)
             {
+                z->angle = (int16_t)((z->angle + z->spinDir * 24) & 0xFFF);
+                z_add_speed(z, 45, 0);
+                if (z->stuckTicks != 0)
+                    z->spinOk = 0;
+                else if (++z->spinOk >= 10)
+                    z->spinDir = 0;
+            }
+            else if (z->stuckTicks > 60)
+            {
+                z->spinDir    = (int8_t)((z_rand() & 0x40) ? -1 : 1);
+                z->spinOk     = 0;
+                z->stuckTicks = 0;
+            }
+            else if (z->weaveLeft > 0)
+            {
+                /* zombie_walk1 still turns toward the target before the weave
+                 * turns away (Z:2636, Z:979), so the net drift is 24, not 48. */
                 z->weaveLeft--;
+                z_turn_to(z, target, 24);
                 z_turn_to(z, (target + 0x800) & 0xFFF, 48);
                 z_add_speed(z, 10, 0);
             }
@@ -1311,10 +1377,10 @@ void SrZombie_Frame(void)
 
         want = abs(z->accX) + abs(z->accZ);
         got  = abs(npc->position.vx - x0) + abs(npc->position.vz - z0);
-        if (want > 0 && got * 3 < want * 2)
-            z->stuckTicks++;
-        else
-            z->stuckTicks = 0;
+        /* Frames between RE ticks carry no motion and say nothing about it:
+         * resetting on them kept the count at 1 above 30 fps. */
+        if (want > 0)
+            z->stuckTicks = (got * 3 < want * 2) ? (int16_t)(z->stuckTicks + 1) : 0;
         z->accX = z->accZ = 0;
     }
 }

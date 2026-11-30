@@ -53,7 +53,7 @@ void SrUi_Draw(void)
     if (death)
         SrUiDeath_Draw();
     else if (splash)
-        SrUiTitle_Draw(0, g_SrUiSplash.fade);
+        SrUiTitle_Draw(g_SrUiSplash.option, g_SrUiSplash.fade);
     else if (typewriter)
         SrUiTypewriter_Draw();
     else

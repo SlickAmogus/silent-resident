@@ -292,7 +292,7 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
      * can be turned off without a rebuild. */
     /* Neither the gameplay demo nor the intro FMV may take the screen while the
      * achievements screen is up -- the player is reading, not idle. */
-    playInGameDemo = g_PcConfig.attractDemos && g_MainMenuState != MenuState_Achievements &&
+    playInGameDemo = g_PcConfig.attractDemos && !Sr_Active() && g_MainMenuState != MenuState_Achievements &&
                      !s_ExitConfirm.open && !Pc_QolUpdate_IsOpen() &&
                      (((g_Demo_ReproducedCount + 1) % 3) != 0);
 #else
@@ -370,13 +370,22 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
             }
 
 #ifdef SH_PC_PORT
-            /* The RE title's NEW GAME / LOAD GAME choice lands on the matching SH entry. */
-            if (g_SrTitleRequest != 0)
+            /* The RE title replaces this menu: its NEW GAME runs the skip-to-game
+             * steps (Start, NORMAL, the demo map), its LOAD GAME confirms Load.
+             * Negated while SH carries it out, cleared at the hand-off below. */
+            if (g_SrTitleRequest > 0)
             {
-                g_MainMenu_SelectedEntry = (g_SrTitleRequest == 2 && (g_MainMenu_VisibleEntryFlags & (1 << MainMenuEntry_Load)))
-                                               ? MainMenuEntry_Load
-                                               : MainMenuEntry_Start;
-                g_SrTitleRequest = 0;
+                if (g_SrTitleRequest == 2)
+                {
+                    g_MainMenu_VisibleEntryFlags   |= 1 << MainMenuEntry_Load;
+                    g_MainMenu_SelectedEntry        = MainMenuEntry_Load;
+                    g_Controller0->clickedBtnFlags |= g_GameWorkPtr->config.controllerConfig.enter;
+                }
+                else
+                {
+                    skipToGameStep = 1;
+                }
+                g_SrTitleRequest = -g_SrTitleRequest;
             }
 #ifdef SH_RETROACHIEVEMENTS
             /* Hidden like CONTINUE without a save; re-evaluated every frame so the
@@ -892,8 +901,10 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
                 {
                     NEXT_GAME_STATES[MainMenuEntry_Start] = GameState_MainLoadScreen;
                 }
+                /* The next visit to the menu (a cancelled load, a warm boot)
+                 * shows the RE title again. */
+                g_SrTitleRequest = 0;
 #endif
-
                 MemCard_SysDisable();
 
                 prevState                       = g_GameWork.gameState;
@@ -968,7 +979,7 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
         /* Skip-to-game passes through the menu for a couple of frames; drawing
          * it would flash the title art before the fade into gameplay. Both calls
          * below are draw-only (func_8003B560 is a nullsub), so nothing is lost. */
-        if (skipToGameStep != 0 && skipToGameStep < 4)
+        if ((skipToGameStep != 0 && skipToGameStep < 4) || g_SrTitleRequest < 0)
         {
             return;
         }

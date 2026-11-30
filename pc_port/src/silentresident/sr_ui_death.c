@@ -185,7 +185,6 @@ static void gameover_leave(int request)
     g_SrUiDeath.hosted = 0;
     g_SrUiDeath.request = 0;
     g_SrPlayer.deathStage = 0;
-    g_SrUiSplash.done  = 1;
     SrPad_Prime();
     SrCore_ReleaseWorld();
     SH_DBG("[SR] RE title chose %s -> warm boot", request == 2 ? "LOAD GAME" : "NEW GAME");
@@ -229,32 +228,29 @@ int Sr_TitleUpdate(void)
     SrUiSplash* s = &g_SrUiSplash;
     int n;
 
-    if (!Sr_Active())
+    if (!Sr_Active() || !g_SrCfgTitle)
         return 0;
-    /* After a death the RE title already ran; SH's menu takes the request. */
+    /* A chosen option (here or on the death screen) is being run by title.c. */
     if (g_SrTitleRequest)
-        s->done = 1;
-    if (s->done)
         return 0;
-    if (!g_SrCfgTitle)
-    {
-        s->done = 1;
-        return 0;
-    }
 
     if (!s->active)
     {
         if (!SrData_Exists("Data/TITLE.PIX"))
         {
-            SH_DBG("[SR] Data/TITLE.PIX missing - no RE title splash");
-            s->done = 1;
+            static int warned;
+            if (!warned)
+                SH_DBG("[SR] Data/TITLE.PIX missing - SH main menu instead of the RE title");
+            warned = 1;
             return 0;
         }
         s->active = 1;
         s->fade   = 0x7fff;
+        s->option = s->resume;
+        s->resume = 0;
         /* A confirm still held from the boot screens must not skip it. */
         SrPad_Prime();
-        SH_DBG("[SR] RE title splash");
+        SH_DBG("[SR] RE title");
     }
 
     n            = g_SrTicksDue;
@@ -269,12 +265,28 @@ int Sr_TitleUpdate(void)
                 s->fade = 0;
             continue;
         }
-        if (g_SrPad.pressed & (SR_PAD_DECIDE | SR_PAD_CANCEL | SR_PAD_CHECK))
+        if (s->option == 0)
         {
-            SrAudio_Play(SR_SFX_TYPE_B);
-            s->active = 0;
-            s->done   = 1;
+            if (g_SrPad.pressed & (SR_PAD_DECIDE | SR_PAD_CANCEL | SR_PAD_CHECK))
+            {
+                s->option = 1;
+                SrAudio_Play(SR_SFX_TYPE_B);
+            }
+            continue;
+        }
+        if (g_SrPad.rawEdge & (SR_RAW_UP | SR_RAW_DOWN))
+        {
+            s->option = s->option == 1 ? 2 : 1;
+            SrAudio_Play(SR_SFX_CURSOR);
+        }
+        if (g_SrPad.pressed & SR_PAD_DECIDE)
+        {
+            SrAudio_Play(SR_SFX_TITLE);
+            g_SrTitleRequest = s->option;
+            s->resume        = s->option;
+            s->active        = 0;
             SrPad_Prime();
+            SH_DBG("[SR] RE title chose %s", s->option == 2 ? "LOAD GAME" : "NEW GAME");
             /* This frame is still ours, so SH's menu never sees the press. */
             return 1;
         }
