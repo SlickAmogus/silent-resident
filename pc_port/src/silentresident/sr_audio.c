@@ -107,6 +107,14 @@ static const char* const s_sfxName[SR_SFX_COUNT] = {
     "taore_st", /* SR_SFX_BODY_THUD */
     "evil01",   /* SR_SFX_TITLE        g_st12[0] */
     "gun02",    /* SR_SFX_DRY_FIRE: Beretta default, see SrAudio_DryFireName */
+    "z_taore",  /* SR_SFX_Z_THUD       Snd_em(0) */
+    "z_ftl",    /* SR_SFX_Z_STEP_L     Snd_em(1) */
+    "z_ftr",    /* SR_SFX_Z_STEP_R     Snd_em(2) */
+    "z_kamu",   /* SR_SFX_Z_BITE       Snd_em(3) */
+    "z_osou",   /* SR_SFX_Z_ROAR       Snd_em(4) */
+    "z_unarua", /* SR_SFX_Z_MOAN       Snd_em(5) */
+    "z_head",   /* SR_SFX_Z_HEAD       Snd_em(6) */
+    "z_unarub", /* SR_SFX_Z_MOAN_HIT   Snd_em(9) */
 };
 
 _Static_assert(sizeof(s_sfxName) / sizeof(s_sfxName[0]) == SR_SFX_COUNT, "SrSfx name table out of sync with sr.h");

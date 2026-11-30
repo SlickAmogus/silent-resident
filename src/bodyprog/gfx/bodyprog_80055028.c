@@ -63,6 +63,7 @@ static s16 Pc_OverlayQuadHalfW(void)
 #include "hires_override.h"
 #include "pc_wide_lm.h"
 #include "pc_pplit.h"
+#include "silentresident/sr.h"
 
 /* Called above their definitions. Without a prototype in scope Clang
  * synthesises `int f()` at the call site and then rejects the real
@@ -1190,7 +1191,7 @@ void func_800554C4(s32 arg0, s16 arg1, GsCOORDINATE2* coord0, GsCOORDINATE2* coo
          * Harry does -- following the yaw too hid the lens flare and threw the
          * beam back across his own body in 2D controls. Same scripted-scene and
          * torso-light gates as first person. */
-        else if (g_PcConfig.flashlightFollowAim && g_DebugThirdPersonCam && !g_PcFpsCam &&
+        else if (g_PcConfig.flashlightFollowAim && g_DebugThirdPersonCam && !g_PcFpsCam && !Sr_Active() &&
                  !Pc_ScriptOwnsScene() && g_SysWork.field_2388.isFlashlightOn_15 &&
                  coord1 == &g_SysWork.playerBoneCoords[HarryBone_Torso])
         {

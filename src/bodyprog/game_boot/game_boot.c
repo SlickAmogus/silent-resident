@@ -222,6 +222,7 @@ void GameBoot_MapLoad(s32 mapIdx) // 0x8003521C
         if (Sr_Active())
         {
             Sr_DeriveFromSh();
+            Sr_DemoGear();
         }
     }
     /* Switch the active map overlay header to the requested map. */

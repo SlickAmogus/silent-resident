@@ -751,7 +751,10 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
 
 #ifdef SH_PC_PORT
                 {
-                    int mapId = MapRegistry_FindByName(g_PcConfig.mapName);
+                    char srDemoMap[16];
+                    int  mapId = MapRegistry_FindByName(Sr_DemoMapName(srDemoMap, sizeof(srDemoMap))
+                                                            ? srDemoMap
+                                                            : g_PcConfig.mapName);
                     if (mapId < 0) mapId = 0;
                     GameBoot_SavegameInitialize(mapId, newGameSelectedDifficultyIdx - 1);
 
@@ -861,7 +864,14 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
                      * its point 0 is a parking spot outside the town, which the
                      * PSX never uses because Harry always arrives through the
                      * cafe door, point 1. */
-                    Chara_PositionSet(&g_MapOverlayHdr.mapPoints[g_SavegamePtr->mapIdx == MapIdx_MAP2_S00 ? 1 : 0]);
+                    if (Sr_DemoSpawnPoint() >= 0)
+                    {
+                        Chara_PositionSet(&g_MapOverlayHdr.mapPoints[Sr_DemoSpawnPoint()]);
+                    }
+                    else
+                    {
+                        Chara_PositionSet(&g_MapOverlayHdr.mapPoints[g_SavegamePtr->mapIdx == MapIdx_MAP2_S00 ? 1 : 0]);
+                    }
 #else
                     Chara_PositionSet(&g_MapOverlayHdr.mapPoints[0]);
 #endif
@@ -876,6 +886,11 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
                 {
                     NEXT_GAME_STATES[MainMenuEntry_Start] = GameState_MainLoadScreen;
                     skipToGameStep                        = 4;
+                }
+                /* The demo starts mid-game: the opening movie belongs to Harry's story. */
+                if (Sr_DemoActive() && g_MainMenu_SelectedEntry == MainMenuEntry_Start)
+                {
+                    NEXT_GAME_STATES[MainMenuEntry_Start] = GameState_MainLoadScreen;
                 }
 #endif
 

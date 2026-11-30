@@ -344,7 +344,8 @@ int  SrJill_VisibleWeapon(void);
 /* Builds scaled draw meshes from g_SrJillEmd. Texture registration into the
  * hires pool (virtual slot SR_JILL_POOL_SLOT, zero VRAM) happens lazily on the
  * first SrJill_Draw because it needs the GL context. */
-#define SR_JILL_POOL_SLOT 301
+/* 301-303 are pc_menu_image's slots; 304-307 are SR's (Jill, three zombie skins). */
+#define SR_JILL_POOL_SLOT 304
 int SrJill_Init(void);
 
 /* World position (SH Q12, +Y down) of a point given in joint-local RE units
@@ -678,6 +679,14 @@ typedef enum
     SR_SFX_BODY_THUD,
     SR_SFX_TITLE,
     SR_SFX_DRY_FIRE,
+    SR_SFX_Z_THUD,     /* zombie Snd_em 0..9 (Z bank group 0) */
+    SR_SFX_Z_STEP_L,
+    SR_SFX_Z_STEP_R,
+    SR_SFX_Z_BITE,
+    SR_SFX_Z_ROAR,
+    SR_SFX_Z_MOAN,
+    SR_SFX_Z_HEAD,
+    SR_SFX_Z_MOAN_HIT,
     SR_SFX_COUNT
 } SrSfx;
 
@@ -695,6 +704,31 @@ int  SrAudio_ShSfxFilter(uint16_t sfxId);
 /* Footstep ids are shared with NPCs, so they are muted only while this scope
  * is open; the integrator brackets Harry's only footstep site (func_8007B924). */
 void SrAudio_SetHarrySfxScope(int on);
+
+/* =========================================================================
+ * 9. RE zombies                                    (owner: enemy, sr_zombie.c)
+ * ========================================================================= */
+
+extern int g_SrCfgZombies; /* sr_zombies, default 3 per room; 0 = none */
+extern int g_SrCfgDemo;    /* sr_demo, default 1: New Game starts the Otherworld hospital demo */
+
+int  SrZombie_Init(void);        /* EM1100 (+ EM1101/EM1111); 0 = zombies off, SR stays on */
+void SrZombie_Reset(void);       /* new game / load: no instances, rooms forgotten */
+void SrZombie_Tick(void);        /* one RE tick of every zombie (and Jill's grabbed half) */
+void SrZombie_Frame(void);       /* per gameplay frame: room spawns, SH collision, slot upkeep */
+int  SrZombie_JillHeld(void);    /* a zombie has Jill: her own controls are off */
+int  SrZombie_IsZombieNpc(int npcIdx);
+/* After a shot dispatch: every zombie slot SH's ray marked (attackReceived)
+ * takes RE damage for this weapon and aim. */
+void SrZombie_AfterShot(int reWeapon, int aimflags);
+void SrZombie_DrawAll(void);     /* world character pass, next to the player */
+int  SrZombie_ConsoleCmd(const char* args, char* out, int outSize);
+
+/* Demo (sr_demo): New Game lands in Room 302 of the Otherworld hospital. */
+int  Sr_DemoActive(void);
+int  Sr_DemoMapName(char* out, int outSize); /* 1 and the map to boot when the demo owns New Game */
+void Sr_DemoGear(void);                      /* after the auto-equip: RE loadout */
+int  Sr_DemoSpawnPoint(void);                /* mapPoints index for the New Game spawn, -1 = vanilla */
 
 #ifdef __cplusplus
 }

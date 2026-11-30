@@ -34,21 +34,21 @@ typedef struct
 
 static SrHandSlot s_hand[SR_HAND_CACHE];
 static int        s_builtPct;
-static uint8_t*   s_skin[2];   /* RGBA 128 x s_skinH, kept to re-register after a pool reset */
-static int        s_skinH;
-static int        s_texLive;
-static int        s_texRetry;
-static int        s_slotReset;
+static SrSkin     s_jillSkin = { SR_JILL_POOL_SLOT, "Jill" };
 
-uint16_t SrJill_ClutWord(int row)
+uint16_t SrRig_ClutWord(int slot, int row)
 {
     /* hires_override.h canonical encoding: slot id in clut X bits, row in the
      * 16-row Y group, bit 15 marks the word virtual. */
-    return (uint16_t)(((HIRES_POOL_CLUT_ROW_BASE + (SR_JILL_POOL_SLOT / 64) * HIRES_POOL_MAX_ROWS + row) << 6) |
-                      (SR_JILL_POOL_SLOT % 64));
+    return (uint16_t)(((HIRES_POOL_CLUT_ROW_BASE + (slot / 64) * HIRES_POOL_MAX_ROWS + row) << 6) | (slot % 64));
 }
 
-static void mesh_free(SrDrawMesh* m)
+uint16_t SrJill_ClutWord(int row)
+{
+    return SrRig_ClutWord(SR_JILL_POOL_SLOT, row);
+}
+
+void SrRig_MeshFree(SrDrawMesh* m)
 {
     free(m->verts);
     free(m->norms);
@@ -56,7 +56,17 @@ static void mesh_free(SrDrawMesh* m)
     memset(m, 0, sizeof(*m));
 }
 
+static void mesh_free(SrDrawMesh* m)
+{
+    SrRig_MeshFree(m);
+}
+
 static int mesh_build(const SrMesh* src, SrDrawMesh* dst)
+{
+    return SrRig_MeshBuild(src, dst, SR_JILL_POOL_SLOT);
+}
+
+int SrRig_MeshBuild(const SrMesh* src, SrDrawMesh* dst, int slot)
 {
     static int s_warnUntextured = 0;
     int        i, k, n;
@@ -136,7 +146,7 @@ static int mesh_build(const SrMesh* src, SrDrawMesh* dst)
         {
             row = 0;
         }
-        d->clut  = SrJill_ClutWord(row);
+        d->clut  = SrRig_ClutWord(slot, row);
         d->flags = (uint16_t)((t->tpage & 0x60) | 0x80);
         if (t->mode == 0x36)
         {
@@ -219,7 +229,7 @@ void SrJill_RefreshScale(void)
     hand_cache_clear();
 }
 
-static int skin_decode(void)
+int SrSkin_Decode(SrSkin* sk, const SrEmd* emd)
 {
     SrImage img[2];
     int     row, y;
@@ -227,50 +237,59 @@ static int skin_decode(void)
     memset(img, 0, sizeof(img));
     for (row = 0; row < 2; row++)
     {
-        free(s_skin[row]);
-        s_skin[row] = NULL;
+        free(sk->rows[row]);
+        sk->rows[row] = NULL;
     }
-    if (g_SrJillEmd.tim == NULL || g_SrJillEmd.timSize == 0)
+    sk->live  = 0;
+    sk->retry = 0;
+    if (emd == NULL || emd->tim == NULL || emd->timSize == 0)
     {
         return 0;
     }
 
     for (row = 0; row < 2; row++)
     {
-        if (!SrData_DecodeTim(g_SrJillEmd.tim, g_SrJillEmd.timSize, row, &img[row]) || img[row].rgba == NULL ||
+        if (!SrData_DecodeTim(emd->tim, emd->timSize, row, &img[row]) || img[row].rgba == NULL ||
             img[row].w < 2 * SR_SKIN_HALF_W || img[row].h <= 0)
         {
-            SH_DBG("[SR] CHAR11 skin decode failed (clut row %d)", row);
+            SrData_FreeImage(&img[row]);
+            /* EM1101 has a single palette and only page-0 prims: row 1 is
+             * never sampled, so it may borrow row 0's decode. */
+            if (row == 1 && img[0].rgba != NULL)
+            {
+                continue;
+            }
+            SH_DBG("[SR] %s skin decode failed (clut row %d)", sk->name, row);
             SrData_FreeImage(&img[0]);
-            SrData_FreeImage(&img[1]);
             return 0;
         }
     }
-    if (img[0].h != img[1].h)
+    if (img[1].rgba != NULL && img[0].h != img[1].h)
     {
         SrData_FreeImage(&img[0]);
         SrData_FreeImage(&img[1]);
         return 0;
     }
 
-    s_skinH = img[0].h;
+    sk->h = img[0].h;
     for (row = 0; row < 2; row++)
     {
         /* tsb page 0 prims sample palette 0 from the left 128 texels, page 1
          * prims palette 1 from the right 128 (formats 4.2). */
-        int x0 = row * SR_SKIN_HALF_W;
+        const SrImage* src = (img[row].rgba != NULL) ? &img[row] : &img[0];
+        int            x0  = row * SR_SKIN_HALF_W;
 
-        s_skin[row] = (uint8_t*)malloc((size_t)SR_SKIN_HALF_W * s_skinH * 4);
-        if (s_skin[row] == NULL)
+        sk->rows[row] = (uint8_t*)malloc((size_t)SR_SKIN_HALF_W * sk->h * 4);
+        if (sk->rows[row] == NULL)
         {
             SrData_FreeImage(&img[0]);
             SrData_FreeImage(&img[1]);
             return 0;
         }
-        for (y = 0; y < s_skinH; y++)
+        for (y = 0; y < sk->h; y++)
         {
-            memcpy(s_skin[row] + (size_t)y * SR_SKIN_HALF_W * 4,
-                   img[row].rgba + ((size_t)y * img[row].w + x0) * 4, (size_t)SR_SKIN_HALF_W * 4);
+            memcpy(sk->rows[row] + (size_t)y * SR_SKIN_HALF_W * 4,
+                   src->rgba + ((size_t)y * src->w + x0) * 4, (size_t)SR_SKIN_HALF_W * 4);
         }
     }
     SrData_FreeImage(&img[0]);
@@ -278,67 +297,75 @@ static int skin_decode(void)
     return 1;
 }
 
-int SrJill_EnsureTexture(void)
+int SrSkin_Ensure(SrSkin* sk)
 {
     int row;
 
-    if (!g_SrJillReady || s_skin[0] == NULL || s_skin[1] == NULL)
+    if (sk->rows[0] == NULL || sk->rows[1] == NULL)
     {
         return 0;
     }
 
     /* The pool row can vanish under us (slot reset, budget eviction), and
-     * PsyCross then drops every Jill prim ([CLUTDROP]). Row 1 falls back to
-     * row 0 in the lookup, so row 0 is the observable one; both rows are
-     * always registered and reset together. */
-    if (s_texLive && HiresOverride_LookupByTpageClut(0x80, SrJill_ClutWord(0), NULL, NULL, NULL, NULL, NULL, NULL) != 0)
+     * PsyCross then drops every prim ([CLUTDROP]). Row 1 falls back to row 0
+     * in the lookup, so row 0 is the observable one; both rows are always
+     * registered and reset together. */
+    if (sk->live &&
+        HiresOverride_LookupByTpageClut(0x80, SrRig_ClutWord(sk->slot, 0), NULL, NULL, NULL, NULL, NULL, NULL) != 0)
     {
         return 1;
     }
-    if (s_texLive)
+    if (sk->live)
     {
-        SH_DBG("[SR] Jill skin left pool slot %d; re-registering", SR_JILL_POOL_SLOT);
-        s_texLive  = 0;
-        s_texRetry = 0;
+        SH_DBG("[SR] %s skin left pool slot %d; re-registering", sk->name, sk->slot);
+        sk->live  = 0;
+        sk->retry = 0;
     }
     /* A failing GL upload is not retried every frame. */
-    if (s_texRetry > 0)
+    if (sk->retry > 0)
     {
-        s_texRetry--;
+        sk->retry--;
         return 0;
     }
 
     /* Persists across map loads (PoolSlotsReset frees only < 256); the reset
      * drops anything a previous session or a stale registration left. */
-    if (!s_slotReset)
+    if (!sk->reset)
     {
-        HiresOverride_CharaPoolSlotReset(SR_JILL_POOL_SLOT);
-        s_slotReset = 1;
+        HiresOverride_CharaPoolSlotReset(sk->slot);
+        sk->reset = 1;
     }
     for (row = 0; row < 2; row++)
     {
-        if (HiresOverride_PoolSlotRegisterRGBA(SR_JILL_POOL_SLOT, row, s_skin[row], SR_SKIN_HALF_W, s_skinH,
-                                               SR_SKIN_HALF_W, s_skinH) != 0)
+        if (HiresOverride_PoolSlotRegisterRGBA(sk->slot, row, sk->rows[row], SR_SKIN_HALF_W, sk->h, SR_SKIN_HALF_W,
+                                               sk->h) != 0)
         {
-            SH_DBG("[SR] Jill skin row %d upload to pool slot %d failed", row, SR_JILL_POOL_SLOT);
-            s_texRetry = 120;
+            SH_DBG("[SR] %s skin row %d upload to pool slot %d failed", sk->name, row, sk->slot);
+            sk->retry = 120;
             return 0;
         }
     }
-    s_texLive = 1;
-    SH_DBG("[SR] Jill skin registered: pool slot %d rows 0/1 (clut 0x%04X/0x%04X) %dx%d", SR_JILL_POOL_SLOT,
-           (unsigned)SrJill_ClutWord(0), (unsigned)SrJill_ClutWord(1), SR_SKIN_HALF_W, s_skinH);
+    sk->live = 1;
+    SH_DBG("[SR] %s skin registered: pool slot %d rows 0/1 (clut 0x%04X/0x%04X) %dx%d", sk->name, sk->slot,
+           (unsigned)SrRig_ClutWord(sk->slot, 0), (unsigned)SrRig_ClutWord(sk->slot, 1), SR_SKIN_HALF_W, sk->h);
     return 1;
+}
+
+int SrJill_EnsureTexture(void)
+{
+    if (!g_SrJillReady)
+    {
+        return 0;
+    }
+    return SrSkin_Ensure(&s_jillSkin);
 }
 
 int SrJill_Init(void)
 {
     int tris, id, hands = 0;
 
-    g_SrJillReady = 0;
-    s_texLive     = 0;
-    s_texRetry    = 0;
-    s_slotReset   = 0;
+    g_SrJillReady     = 0;
+    s_jillSkin.reset  = 0;
     hand_cache_clear();
 
     if (g_SrJillEmd.file == NULL || g_SrJillEmd.meshCount < SR_JOINTS)
@@ -353,7 +380,7 @@ int SrJill_Init(void)
         SH_DBG("[SR] SrJill_Init: CHAR11 has no drawable triangles");
         return 0;
     }
-    if (!skin_decode())
+    if (!SrSkin_Decode(&s_jillSkin, &g_SrJillEmd))
     {
         SH_DBG("[SR] SrJill_Init: CHAR11 skin missing or not 8bpp 256 wide");
         return 0;

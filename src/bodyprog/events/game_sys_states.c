@@ -401,6 +401,7 @@ void GameState_InGame_Update(void) // 0x80038BD4
             /* Dark Harry easter egg (pc_dark_harry.c): drawn here with the
              * other world characters. No-op unless he is present. */
             Pc_DarkHarry_Draw();
+            SrZombie_DrawAll();
             func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
 #else
             func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);

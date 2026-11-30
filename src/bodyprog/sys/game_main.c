@@ -7,6 +7,7 @@
 #include "pc_msg_voice.h"
 #include "pc_dark_harry.h"
 #include "pc_pause_menu.h"
+#include "silentresident/sr.h"
 #include <SDL_timer.h>
 #include <math.h>
 extern void PsyX_EndScene(void);
@@ -532,6 +533,13 @@ static void Pc_TpsCamera_Apply(void)
         return;
     }
 
+    /* Jill's death plays through the game camera, like a scripted scene. */
+    if (Sr_Active() && SrCtl_IsDead())
+    {
+        Pc_CameraFov_Update(1);
+        return;
+    }
+
     /* Hand the camera back to the game whenever a script owns the scene. */
     if (Pc_ScriptOwnsScene())
     {
@@ -660,6 +668,25 @@ static void Pc_TpsCamera_Apply(void)
         s_tpDist += (target - s_tpDist) >> 3;
     }
 
+    /* Tank controls turn Jill, not the camera: carry her turn into the orbit so
+     * the alternate cameras follow her and first person turns with her body. */
+    {
+        static s32 s_srPrevBodyYaw;
+        static int s_srPrevValid = 0;
+
+        if (Sr_Active())
+        {
+            if (s_srPrevValid)
+                g_TpsCamYaw += Math_AngleNormalizeSigned(tp_hr->rotation.vy - s_srPrevBodyYaw);
+            s_srPrevBodyYaw = tp_hr->rotation.vy;
+            s_srPrevValid   = 1;
+        }
+        else
+        {
+            s_srPrevValid = 0;
+        }
+    }
+
     /* Mouse + right stick: orbit the camera, decoupled from Harry's body. */
     {
         int mdx = 0, mdy = 0;
@@ -674,7 +701,8 @@ static void Pc_TpsCamera_Apply(void)
          * frozen view too: turning the camera under it moved the world the
          * player then came back to. */
         extern int g_PsxPresentLastFrame;
-        int frozen = g_PcConsoleInputActive || g_PcQuickOptionsActive || g_PsxPresentLastFrame;
+        int frozen = g_PcConsoleInputActive || g_PcQuickOptionsActive || g_PsxPresentLastFrame ||
+                     (Sr_Active() && SrItems_MenuOpen());
 
         SDL_GetRelativeMouseState(&mdx, &mdy);
         if (frozen) { mdx = 0; mdy = 0; }

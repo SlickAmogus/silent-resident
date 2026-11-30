@@ -64,7 +64,10 @@ void Sr_Init(void)
     audioOk = g_SrAssetsOk ? SrAudio_Init() : 0;
 
     if (g_SrAssetsOk)
+    {
         SrCtl_Reset();
+        SrZombie_Init();
+    }
 
     SH_DBG("[SR] init: re1 root '%s' data=%d jill=%d audio=%d -> %s",
            dataOk ? SrData_Root() : "(unresolved)", dataOk, jillOk, audioOk,
@@ -216,22 +219,29 @@ int Sr_GameplayFrame(void)
         if (g_SrPlayer.deathStage >= 1)
         {
             SrHealth_DeathTick();
+            SrZombie_Tick();
         }
         else if (SrItems_MenuOpen())
         {
             SrItems_MenuTick();
         }
-        else if ((g_SrPad.pressed & SR_PAD_STATUS) && !SrCtl_IsAiming())
+        else if ((g_SrPad.pressed & SR_PAD_STATUS) && !SrCtl_IsAiming() && !SrZombie_JillHeld())
         {
             /* The toggle tick runs nothing else (upstream MovePlayer returns). */
             SrItems_ToggleStatus();
         }
         else
         {
-            SrCtl_GameplayTick();
+            /* Held by a zombie, Jill's pose and place belong to the grab. */
+            if (!SrZombie_JillHeld())
+                SrCtl_GameplayTick();
+            SrZombie_Tick();
         }
         SrUi_Tick();
     }
+
+    if (!SrItems_MenuOpen())
+        SrZombie_Frame();
 
     /* SrHealth_Mirror keeps SH health above zero, so neither Player_IsBusy nor
      * the health <= 0 gate below this hook sees Jill dying: without this a
@@ -296,6 +306,7 @@ void Sr_NewGame(void)
         return;
     SrCtl_Reset();
     SrItems_NewGame();
+    SrZombie_Reset();
     s_menuWasOpen = 0;
     s_tickAcc     = 0;
 }
@@ -342,9 +353,12 @@ int Sr_ConsoleCmd(const char* args, char* out, int outSize)
 
     if (*s == '\0' || SrCore_Word(&s, "help"))
     {
-        snprintf(out, (size_t)outSize, "sr give <reId> <qty> | hp <n> | kill | status | where | range <reUnits>");
+        snprintf(out, (size_t)outSize,
+                 "sr give <reId> <qty> | hp <n> | kill | status | where | range <reUnits> | zombie [spawn|clear]");
         return 1;
     }
+    if (SrCore_Word(&s, "zombie"))
+        return SrZombie_ConsoleCmd(s, out, outSize);
     if (SrCore_Word(&s, "give"))
     {
         char*  end;

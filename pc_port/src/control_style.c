@@ -220,20 +220,20 @@ void Pc_ControlStyleUpdate(void)
     int          inGameplay;
     int          wantCapture;
 
-    /* RE tank controls only work from the classic camera family. The override
-     * is never saved: config.cfg keeps the user's style for silentresident=0,
-     * and it comes back whenever SR is off (attract demos included). */
+    /* SR starts on the classic camera; Change Camera then cycles the styles for
+     * the session only. Neither is saved: config.cfg keeps the user's style for
+     * silentresident=0, and it comes back whenever SR is off (attract demos
+     * included). */
     {
         static int srForced = 0;
 
         if (Sr_Active())
         {
-            if (g_ControlStyle != ControlStyle_Classic)
+            if (!srForced && g_ControlStyle != ControlStyle_Classic)
                 Pc_ControlStyleApply(ControlStyle_Classic);
             srForced = 1;
-            return;
         }
-        if (srForced)
+        else if (srForced)
         {
             srForced = 0;
             if (g_PcConfig.controlStyle != g_ControlStyle)
@@ -267,7 +267,7 @@ void Pc_ControlStyleUpdate(void)
 
     keys   = SDL_GetKeyboardState(NULL);
     {
-        int sch = g_DebugThirdPersonCam ? 1 : 0; /* which scheme's Change-Camera bind is live */
+        int sch = (g_DebugThirdPersonCam && !Sr_Active()) ? 1 : 0; /* which scheme's Change-Camera bind is live */
         curKey = keys ? BindInput_CodeHeld((int)scCam[sch]) : 0;
         curPad = PsyX_RawControllerBindHeld(scPad[sch]); /* physical controller only */
     }
@@ -276,7 +276,10 @@ void Pc_ControlStyleUpdate(void)
     if (inGameplay && ((curKey && !prevKey) || (curPad && !prevPad)))
     {
         int next = (g_ControlStyle + 1) % Pc_ControlStyleCount();
-        Pc_ControlStyleSet(next);
+        if (Sr_Active())
+            Pc_ControlStyleApply(next);
+        else
+            Pc_ControlStyleSet(next);
         SH_DBG_ECHO("[CTRLSTYLE] Change Camera -> %s", Pc_ControlStyleId(next));
     }
     prevKey = curKey;
@@ -335,7 +338,7 @@ void Pc_ControlStyleUpdate(void)
         static const char* const s_chNames[] = { "cross (+)", "dot", "circle", "dashes" };
         static int prevCh = 0;
         int        curCh  = (keys) ? keys[SDL_SCANCODE_BACKSPACE] : 0;
-        if (inGameplay && curCh && !prevCh)
+        if (inGameplay && curCh && !prevCh && !Sr_Active())
         {
             if (!g_PcConfig.crosshair)
             {
@@ -365,7 +368,7 @@ void Pc_ControlStyleUpdate(void)
         extern int Pc_MouseCursor_PuzzleActive(void);
         extern int Pc_LocMarker_WantsCursor(void);
         wantCapture = ((g_DebugThirdPersonCam || g_DebugCamEnabled) && inGameplay && !Pc_MouseCursor_PuzzleActive() &&
-                       !Pc_LocMarker_WantsCursor());
+                       !Pc_LocMarker_WantsCursor() && !(Sr_Active() && SrItems_MenuOpen()));
     }
     if ((SDL_GetRelativeMouseMode() == SDL_TRUE) != (wantCapture != 0))
     {

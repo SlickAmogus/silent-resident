@@ -709,6 +709,7 @@ void Sr_CombatUpdate(struct _SubCharacter* player)
     extra->model.anim.status |= 1;
 
     ret = func_8008A0E4(1, weaponAttack, player, &pos, &g_SysWork.npcs[0], p->shotYaw, p->shotPitch);
+    SrZombie_AfterShot(p->shotWeapon, p->aimflags != 0 ? p->aimflags : 0x40);
 
     extra->model.anim.status             = savedStatus;
     player->field_44.field_0             = savedField0;

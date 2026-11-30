@@ -1069,6 +1069,15 @@ void PcConfig_Load(const char* path)
         {
             g_SrCfgDebug = (atoi(value) != 0);
         }
+        else if (strcmp(key, "sr_zombies") == 0)
+        {
+            int v = atoi(value);
+            g_SrCfgZombies = (v < 0) ? 0 : ((v > 8) ? 8 : v);
+        }
+        else if (strcmp(key, "sr_demo") == 0)
+        {
+            g_SrCfgDemo = (atoi(value) != 0);
+        }
         else if (strcmp(key, "cross_region_languages") == 0)
         {
             g_PcConfig.crossRegionLanguages = (atoi(value) != 0);

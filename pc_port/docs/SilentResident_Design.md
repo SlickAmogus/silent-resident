@@ -19,6 +19,20 @@ Sources this design is built on:
 
 All `work/` paths are under `C:/Claude/silenthill-RE/`. The shared API is `pc_port/src/silentresident/sr.h`. Module work orders are in `C:/Claude/silenthill-RE/work/modules.json`.
 
+## Status (2026-11-30): demo, zombies, cameras
+
+- **Merged pc-port** up to `c42eed19f` (ray tracing, launcher), PsyCross `de7a586`.
+- **Demo (`sr_demo`, default 1):** New Game boots `map3_s03` at point 26, the door landing of Room 302 (the Otherworld hospital's save room). It skips the opening movie, keeps the flashlight and radio on, and gives an RE loadout (`sr_demo.c`): Beretta, 30 clips, shotgun, 14 shells, a green herb and ribbons carried, with spares in the box. The config's own `map` is left alone.
+- **RE zombies (`sr_zombie.c`, `sr_zombies` per room, default 3, 0 = off):**
+  - EM1100/EM1101/EM1111 are optional files. If EM1100 is missing, zombies are off and SR stays on.
+  - Each zombie owns a top `npcs[]` slot as `Chara_Chicken`, so SR targeting, SH's bullet ray, collision and radio static all see it. It sets no `npcFlags` bit, and `g_PcNpcDebugSpawned` keeps kills out of the savegame.
+  - The state machine is ported from `Zombie.cpp`. It covers chase, spin-to-face, idle and shamble, knock-down every 3-5 handgun hits, the hit reactions, shotgun leg-shots that make crawlers, the 1-in-4 get-up, head explosions (shotgun close, Python level), and grab and bite with Jill driven by the zombie's DAMAGE bank and mashing to break free.
+  - Rooms come from `mapRoomIdxGet` cells. Save rooms (any `SysState_SaveMenu1` event) never get zombies. Zombies spawn at the room's SH spawn points and map points, jittered and floor-checked. Counts of the living persist per map visit.
+  - Console: `sr zombie [spawn|clear]`.
+  - Verified unattended: spawn, sight, chase, grab, 6+4 bites, RE death and death screen. Not yet played by hand: shooting zombies, crawlers, multi-room spawning.
+- **Cameras:** SR starts on Classic. F9 / R3 cycles TPS, OTS and FPS for the session only, with nothing saved. Tank controls and the classic binds stay in every style. The alternate cameras follow Jill's turns, her head (joint 1) is hidden in FPS, and death falls back to the game camera.
+- **Pool slots:** Jill moved from 301 (shared with `pc_menu_image`) to 304. Zombie skins use 305-307.
+
 ## Status (2026-10-12)
 
 **Works (built and smoke-booted; gameplay beyond the intro not yet verified in play):**

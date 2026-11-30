@@ -199,7 +199,8 @@ static void Pc_ApplyControlConfig(const ControlScheme* s)
 void Pc_ApplyActiveControlScheme(void)
 {
     extern int g_DebugThirdPersonCam;
-    Pc_ApplyControlConfig(g_DebugThirdPersonCam ? &g_PcConfig.altcam : &g_PcConfig.classic);
+    /* RE tank controls keep the classic binds on every camera. */
+    Pc_ApplyControlConfig((g_DebugThirdPersonCam && !Sr_Active()) ? &g_PcConfig.altcam : &g_PcConfig.classic);
 }
 
 /* Demo play file buffer pointer - default PSX address needs runtime init */

@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern int g_PcHideHarryFpsBody;
+
 #include "pc_config.h"
 #include "sh_log.h"
 #include "silentresident/sr.h"
@@ -461,6 +463,12 @@ void SrJill_Draw(void* ot, int arg2)
     {
         const SrDrawMesh* mesh = (j == 14) ? SrJill_HandMesh(SrJill_VisibleWeapon()) : &g_SrJillBody[j];
 
+        /* First person: the eye sits in her head (joint 1, a leaf off the torso). */
+        if (j == 1 && g_PcHideHarryFpsBody)
+        {
+            continue;
+        }
+
         Vw_CoordToWorldAndViewMatrices(&s_coords[1 + j], &worldMat, &viewMat);
         if (sr_draw_part(mesh, otTag, arg2, &viewMat, &worldMat, pktEnd))
         {
@@ -583,5 +591,71 @@ void SrJill_Draw(void* ot, int arg2)
                (int)g_SysWork.playerWork.player.position.vz, (int)g_SysWork.playerWork.player.rotation.vy,
                g_SrJillAnim.motion, g_SrJillAnim.frame, SrJill_VisibleWeapon(), (int)g_WorldEnvWork.field_0,
                (int)g_WorldEnvWork.isFogEnabled);
+    }
+}
+
+/* Same chain as SrJill_Draw for any other RE rig (the zombies). The fog veil
+ * quad is the player's own depth reference, so instances go without it. */
+void SrRig_DrawInstance(const SrDrawMesh* const body[SR_JOINTS], const SrAnim* a, const SrEmd* emd,
+                        const int32_t posQ12[3], int reYaw, void* ot, int arg2)
+{
+    static GsCOORDINATE2 s_icoords[1 + SR_JOINTS];
+    GsOT*                gsOt = (GsOT*)ot;
+    u8*                  pktEnd;
+    MATRIX               viewMat;
+    MATRIX               worldMat;
+    SVECTOR              r;
+    int                  j, k;
+
+    if (!Sr_Active() || gsOt == NULL || a == NULL || emd == NULL)
+    {
+        return;
+    }
+    pktEnd = (u8*)Pc_PacketBuf_End();
+    if (pktEnd == NULL)
+    {
+        return;
+    }
+
+    r.vx  = 0;
+    r.vy  = (short)reYaw;
+    r.vz  = 0;
+    r.pad = 0;
+    RotMatrix(&r, &s_icoords[0].coord);
+    for (k = 0; k < 3; k++)
+    {
+        s_icoords[0].coord.t[k] = Q12_TO_Q8(posQ12[k]);
+    }
+    s_icoords[0].super = NULL;
+    s_icoords[0].flg   = 0;
+
+    for (j = 0; j < SR_JOINTS; j++)
+    {
+        GsCOORDINATE2* c = &s_icoords[1 + j];
+        int            p = emd->parent[j];
+
+        r.vx = a->rot[j][0];
+        r.vy = a->rot[j][1];
+        r.vz = a->rot[j][2];
+        RotMatrix(&r, &c->coord);
+        for (k = 0; k < 3; k++)
+        {
+            c->coord.t[k] = SrJill_ReToQ8((j == 0) ? a->root[k] : emd->relPos[j][k]);
+        }
+        c->super = (p >= 0 && p < j) ? &s_icoords[1 + p] : &s_icoords[0];
+        c->flg   = 0;
+    }
+
+    for (j = 0; j < SR_JOINTS; j++)
+    {
+        if (body[j] == NULL || body[j]->nTri == 0)
+        {
+            continue;
+        }
+        Vw_CoordToWorldAndViewMatrices(&s_icoords[1 + j], &worldMat, &viewMat);
+        if (sr_draw_part(body[j], gsOt->org + 2, arg2, &viewMat, &worldMat, pktEnd))
+        {
+            break;
+        }
     }
 }

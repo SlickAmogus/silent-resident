@@ -60,4 +60,25 @@ void SrJill_RefreshScale(void);
 int SrJill_EnsureTexture(void);
 uint16_t SrJill_ClutWord(int row);
 
+/* Generic RE rig pieces shared by Jill and the zombies: meshes and skins are
+ * keyed by a hires pool slot (two rows: one per TIM palette half). */
+typedef struct
+{
+    int         slot;
+    const char* name;
+    uint8_t*    rows[2]; /* RGBA 128 x h, kept to re-register after a pool reset */
+    int         h;
+    int         live, retry, reset;
+} SrSkin;
+
+uint16_t SrRig_ClutWord(int slot, int row);
+int      SrRig_MeshBuild(const SrMesh* src, SrDrawMesh* dst, int slot);
+void     SrRig_MeshFree(SrDrawMesh* m);
+int      SrSkin_Decode(SrSkin* sk, const SrEmd* emd);
+int      SrSkin_Ensure(SrSkin* sk); /* needs GL; 1 when both rows are live */
+/* Draws one RE rig at an SH position (Q12, +Y down) and RE yaw through the
+ * same lit chain as Jill. body[j] replaces joint j; NULL entries are skipped. */
+void SrRig_DrawInstance(const SrDrawMesh* const body[SR_JOINTS], const SrAnim* a, const SrEmd* emd,
+                        const int32_t posQ12[3], int reYaw, void* ot, int arg2);
+
 #endif /* SR_JILL_INTERNAL_H */
