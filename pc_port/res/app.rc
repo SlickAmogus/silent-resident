@@ -1,7 +1,7 @@
 #include "sh_version.h"
 
 /* Windows executable icon. The lowest-numbered ICON resource is what Explorer,
- * the taskbar, and the window title bar use for SilentHillPC.exe. */
+ * the taskbar, and the window title bar use for SilentResident.exe. */
 1 ICON "app_icon.ico"
 
 /* Win32 version info. SH_VER_* come from the generated sh_version.h, which is
@@ -18,10 +18,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName",     "KONAMI"
-            VALUE "FileDescription", "Silent Hill PC"
+            VALUE "FileDescription", "Silent Resident"
             VALUE "FileVersion",     SH_VER_FILE_STR
             VALUE "LegalCopyright",  "KONAMI"
-            VALUE "ProductName",     "Silent Hill"
+            VALUE "ProductName",     "Silent Resident"
             VALUE "ProductVersion",  SH_VER_PROD_STR
         END
     END

@@ -32,7 +32,7 @@ namespace SilentHillPC_Launcher
     /// </summary>
     public static class UpdateChecker
     {
-        public const string LauncherFileName = "SilentHillPC_Launcher.exe";
+        public const string LauncherFileName = "SilentResident_Launcher.exe";
 
         // Cross-platform release assets (release-nightly.ps1's Add-CrossPlatformAssets
         // attaches these under fixed names to every release, when available). They
@@ -162,7 +162,7 @@ namespace SilentHillPC_Launcher
         private static HttpClient CreateHttpClient()
         {
             var c = new HttpClient();
-            c.DefaultRequestHeaders.Add("User-Agent", "SilentHillPC-Launcher");
+            c.DefaultRequestHeaders.Add("User-Agent", "SilentResident-Launcher");
             c.Timeout = TimeSpan.FromMinutes(10); // zip downloads can be large
             return c;
         }

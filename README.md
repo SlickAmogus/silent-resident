@@ -6,6 +6,16 @@ This is just an experiment and is not meant to be taken too seriously. It actual
 
 You play as Jill Valentine with Resident Evil 1's tank controls, guns, inventory, item box, herbs, ink ribbons, menus and death screen, inside Silent Hill's world. The demo starts in the Otherworld hospital (Room 302, a save room) with a flashlight. Every other room has RE zombies alongside the Silent Hill enemies that are already there.
 
+There are two ways to play: download a pre-built release (Windows), or build it yourself.
+
+### Quick start: download a release (Windows)
+
+1. Download `SilentResident_<version>.zip` from the [Releases page](https://github.com/SlickAmogus/silent-resident/releases) and extract it to its own folder. Don't extract it over an SH1PC install.
+2. Put the game data in place, as described in [step 3](#3-put-the-data-in-place) below: your Silent Hill disc image goes in `gamedata/`, and the RE1 `USA` folder goes in `gamedata/re1/`.
+3. Run `SilentResident_Launcher.exe` and press Play, or run `SilentResident.exe` directly. The launcher checks this repo for updates.
+
+The steps below are for building from source.
+
 ### 1. Get the game data
 
 Neither game's data is included in this repo. You need your own copies of both:
@@ -36,11 +46,11 @@ This builds exactly like the main project. On Windows:
 
 ### 3. Put the data in place
 
-Everything goes next to the built `SilentHillPC.exe` in `pc_port/build`:
+Everything goes next to `SilentResident.exe`: in the extracted release folder, or in `pc_port/build` if you built it:
 
 ```
 pc_port/build/
-  SilentHillPC.exe
+  SilentResident.exe
   gamedata/
     Silent Hill (USA).bin      <- your Silent Hill disc image
     re1/
@@ -54,7 +64,7 @@ If your RE1 files live somewhere else, point `re1_path` in `config.cfg` at the f
 
 ### 4. Play
 
-Run `SilentHillPC.exe`. After the logos you land on the Resident Evil title, which replaces Silent Hill's main menu. Choose **NEW GAME** to go straight into the hospital, or **LOAD GAME** to pick a save. You start in Room 302 with a Beretta, a shotgun, ammo, a green herb and ink ribbons. More supplies are in the item box. Save at the notebook in the room.
+Run `SilentResident.exe`. After the logos you land on the Resident Evil title, which replaces Silent Hill's main menu. Choose **NEW GAME** to go straight into the hospital, or **LOAD GAME** to pick a save. You start in Room 302 with a Beretta, a shotgun, ammo and a green herb. The ink ribbons and more supplies are in the item box. Save at the notebook in the room.
 
 - **Camera:** the default is Silent Hill's classic camera. Press **F9** (or click the right stick) to cycle third person, over the shoulder, first person and back to classic. This lasts for the session and is never saved to your config.
 - **Finishing Silent Hill enemies:** stand next to a knocked-down Silent Hill enemy and press fire (without aiming) or action to stamp on it.
@@ -75,7 +85,7 @@ The elevator connects the floors. The item boxes are in Room 302 and at the 1F s
 
 ### Custom title screen
 
-Put a PNG at `pc_port/build/gamedata/silentresident/title.png` and it replaces RE1's title background (`Data/TITLE.PIX` in your RE1 copy). Any size works: it is stretched to the 4:3 title frame, so 640x480 or 1280x960 is a good size. "PRESS ANY BUTTON", the menu and the copyright lines are a separate layer (`Data/t_press.tim`) drawn over it, near the bottom, so keep that area clear. Delete the file to go back to the original.
+Put a PNG at `gamedata/silentresident/title.png`, next to `SilentResident.exe`, and it replaces RE1's title background (`Data/TITLE.PIX` in your RE1 copy). Any size works: it is stretched to the 4:3 title frame, so 640x480 or 1280x960 is a good size. "PRESS ANY BUTTON", the menu and the copyright lines are a separate layer (`Data/t_press.tim`) drawn over it, near the bottom, so keep that area clear. Delete the file to go back to the original.
 
 ### Settings (`config.cfg`)
 

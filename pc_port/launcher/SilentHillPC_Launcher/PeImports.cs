@@ -37,7 +37,7 @@ namespace SilentHillPC_Launcher
         // version-proof, matching the game's own dll_security.c.
         // The game's known runtime dependency set -- so a DLL importing any
         // standard game library is accepted even when the game exe can't be
-        // read (e.g. the launcher run from a folder without SilentHillPC.exe
+        // read (e.g. the launcher run from a folder without SilentResident.exe
         // beside it). The exe-derived set below still adds anything extra a
         // given build links, keeping it version-proof.
         static readonly string[] Baseline =

@@ -528,13 +528,13 @@ public partial class Form1 : Form
     /// show the identified serial/region in lblDisc; warn only when no
     /// recognizable .bin exists at all. Any filename is accepted — discs are
     /// identified by their ISO boot serial exactly like the game does. Gated
-    /// on SilentHillPC.exe being present so dev runs from bin\Release don't
+    /// on SilentResident.exe being present so dev runs from bin\Release don't
     /// nag or scaffold stray folders.
     /// </summary>
     private void CheckDiscImage()
     {
         string dir = AppDomain.CurrentDomain.BaseDirectory;
-        if (!File.Exists(Path.Combine(dir, "SilentHillPC.exe"))) return;
+        if (!File.Exists(Path.Combine(dir, "SilentResident.exe"))) return;
 
         string gamedata = Path.Combine(dir, "gamedata");
         try { if (!Directory.Exists(gamedata)) Directory.CreateDirectory(gamedata); }
@@ -1958,11 +1958,11 @@ public partial class Form1 : Form
             WarnIfResidentTexturesOff();
         }
 
-        string exePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SilentHillPC.exe");
+        string exePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SilentResident.exe");
 
         if (!File.Exists(exePath))
         {
-            MessageBox.Show(Loc.T("SilentHillPC.exe not found."));
+            MessageBox.Show(Loc.T("SilentResident.exe not found."));
             return;
         }
 
@@ -2015,7 +2015,7 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(Loc.F("Failed to launch SilentHillPC.exe: {0}", ex.Message));
+            MessageBox.Show(Loc.F("Failed to launch SilentResident.exe: {0}", ex.Message));
             return;
         }
 
@@ -2165,7 +2165,7 @@ public partial class Form1 : Form
                 else { sb.AppendLine("  • " + Loc.F("... and {0} more", others.Count - 10)); break; }
             }
             sb.AppendLine();
-            bool hasExisting = File.Exists(Path.Combine(installDir, "SilentHillPC.exe"));
+            bool hasExisting = File.Exists(Path.Combine(installDir, "SilentResident.exe"));
             string promptTitle;
             MessageBoxIcon promptIcon;
             if (hasExisting)

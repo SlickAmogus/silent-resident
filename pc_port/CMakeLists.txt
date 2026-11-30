@@ -272,6 +272,8 @@ add_executable(SilentHillPC
 # (Dropping it does not measurably shrink the binary — that is dominated by
 # .bss, see the note on the static path below — but there is no reason to emit
 # an export entry for all 43 overlays' globals.)
+# Silent Resident ships as its own exe, so it never overwrites a SH1PC install.
+set_target_properties(SilentHillPC PROPERTIES OUTPUT_NAME SilentResident)
 if(NOT SH_STATIC_MAPS)
 set_target_properties(SilentHillPC PROPERTIES ENABLE_EXPORTS ON)
 endif()

@@ -9,11 +9,11 @@ using System.Runtime.InteropServices;
 // Company/Description/Trademark fields are a known antivirus ML-heuristic signal,
 // and a stable, consistent identity across nightly builds lets reputation accrue
 // instead of resetting. See pc_port/docs/Launcher_Antivirus_Notes.md.
-[assembly: AssemblyTitle("Silent Hill PC Launcher")]
+[assembly: AssemblyTitle("Silent Resident Launcher")]
 [assembly: AssemblyDescription("Launcher and updater for the Silent Hill PC port (fan decompilation project).")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("Silent Hill PC Port Project")]
-[assembly: AssemblyProduct("Silent Hill PC")]
+[assembly: AssemblyProduct("Silent Resident")]
 [assembly: AssemblyCopyright("Copyright © Silent Hill PC Port Project 2026")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
@@ -40,4 +40,4 @@ using System.Runtime.InteropServices;
 // version.json), otherwise downgrades/no-ops can't be told apart. AssemblyVersion
 // stays 1.0.0.0 so it isn't a binding identity churn.
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("2026.11.30.1")]
+[assembly: AssemblyFileVersion("2026.11.30.2")]

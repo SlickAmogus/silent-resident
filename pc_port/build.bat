@@ -34,7 +34,7 @@ REM --- Paths (derived from this script's location: it lives in pc_port\) ----
 set "PCPORT_DIR=%~dp0"
 if "%PCPORT_DIR:~-1%"=="\" set "PCPORT_DIR=%PCPORT_DIR:~0,-1%"
 set "BUILD_DIR=%PCPORT_DIR%\build"
-set "EXE_PATH=%BUILD_DIR%\SilentHillPC.exe"
+set "EXE_PATH=%BUILD_DIR%\SilentResident.exe"
 
 REM --- MSYS2 location (override with MSYS2_ROOT) ----------------------------
 if not defined MSYS2_ROOT set "MSYS2_ROOT=C:\msys64"
@@ -100,9 +100,9 @@ if /i "%MODE%"=="nuke"    goto nuke
 
 REM Game must not be running - the linker can't overwrite a live exe
 REM (this is the confusing "cannot open output file ... Permission denied").
-tasklist /fi "imagename eq SilentHillPC.exe" 2>nul | find /i "SilentHillPC.exe" >nul
+tasklist /fi "imagename eq SilentResident.exe" 2>nul | find /i "SilentResident.exe" >nul
 if not errorlevel 1 (
-    echo ERROR: SilentHillPC.exe is running - close the game before building.
+    echo ERROR: SilentResident.exe is running - close the game before building.
     goto fail
 )
 
@@ -129,7 +129,7 @@ echo === Building ===
 "%MSYS_BASH%" -lc "cd '%BD_UNIX%' && %BUILD_CMD%"
 if errorlevel 1 ( echo Build failed. & goto fail )
 
-if not exist "%EXE_PATH%" ( echo ERROR: SilentHillPC.exe was not produced. & goto fail )
+if not exist "%EXE_PATH%" ( echo ERROR: SilentResident.exe was not produced. & goto fail )
 for %%I in ("%EXE_PATH%") do echo Built: %%~fI  ^(%%~zI bytes, %%~tI^)
 
 if /i "%MODE%"=="run" goto run_only
@@ -137,7 +137,7 @@ goto ok
 
 :run_only
 if not exist "%EXE_PATH%" ( echo ERROR: "%EXE_PATH%" does not exist - build first. & goto fail )
-echo Launching SilentHillPC.exe...
+echo Launching SilentResident.exe...
 pushd "%BUILD_DIR%" & start "" "%EXE_PATH%" & popd
 goto end
 
@@ -153,13 +153,13 @@ mkdir "%KEEP_DIR%" 2>nul
 if exist "%BUILD_DIR%\gamedata"                 move "%BUILD_DIR%\gamedata" "%KEEP_DIR%\" >nul
 if exist "%BUILD_DIR%\save"                     move "%BUILD_DIR%\save" "%KEEP_DIR%\" >nul
 if exist "%BUILD_DIR%\config.cfg"               move "%BUILD_DIR%\config.cfg" "%KEEP_DIR%\" >nul
-if exist "%BUILD_DIR%\SilentHillPC_Launcher.exe" move "%BUILD_DIR%\SilentHillPC_Launcher.exe" "%KEEP_DIR%\" >nul
+if exist "%BUILD_DIR%\SilentResident_Launcher.exe" move "%BUILD_DIR%\SilentResident_Launcher.exe" "%KEEP_DIR%\" >nul
 if exist "%BUILD_DIR%" rmdir /s /q "%BUILD_DIR%"
 mkdir "%BUILD_DIR%"
 if exist "%KEEP_DIR%\gamedata"                  move "%KEEP_DIR%\gamedata" "%BUILD_DIR%\" >nul
 if exist "%KEEP_DIR%\save"                       move "%KEEP_DIR%\save" "%BUILD_DIR%\" >nul
 if exist "%KEEP_DIR%\config.cfg"                 move "%KEEP_DIR%\config.cfg" "%BUILD_DIR%\" >nul
-if exist "%KEEP_DIR%\SilentHillPC_Launcher.exe"  move "%KEEP_DIR%\SilentHillPC_Launcher.exe" "%BUILD_DIR%\" >nul
+if exist "%KEEP_DIR%\SilentResident_Launcher.exe"  move "%KEEP_DIR%\SilentResident_Launcher.exe" "%BUILD_DIR%\" >nul
 rmdir /s /q "%KEEP_DIR%" 2>nul
 set "MODE=rebuild"
 goto dispatch

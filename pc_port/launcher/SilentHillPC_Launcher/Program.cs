@@ -14,7 +14,7 @@ internal static class Program
     static void Main()
     {
         bool createdNew;
-        s_singleInstance = new Mutex(false, @"Local\SilentHillPC_Launcher_SingleInstance", out createdNew);
+        s_singleInstance = new Mutex(false, @"Local\SilentResident_Launcher_SingleInstance", out createdNew);
         if (!createdNew)
         {
             try
