@@ -24,12 +24,17 @@ namespace SilentHillPC_Launcher
     /// </summary>
     public class LauncherSettings
     {
-        public const string DefaultRepoUrl = "https://github.com/SlickAmogus/silent-hill-pc-nightly";
+        // Silent Resident updates only from its own repo. A Silent Hill PC build
+        // installed over it would silently replace the mod with the plain game.
+        public const string DefaultRepoUrl = "https://github.com/SlickAmogus/silent-resident";
+        public const string RealtimeReleaseBase = "https://github.com/SlickAmogus/silent-resident/releases/download/realtime/";
 
-        // The realtime stream deliberately lives on the SOURCE repo, not the nightly
-        // repo: launchers that predate it only read the nightly repo, so they can
-        // never pick these untested builds up as an update.
-        public const string RealtimeReleaseBase = "https://github.com/SlickAmogus/silent-hill-decomp/releases/download/realtime/";
+        // A config.cfg carried over from Silent Hill PC still names its repos.
+        private static readonly string[] MainProjectRepos =
+        {
+            "SlickAmogus/silent-hill-pc-nightly",
+            "SlickAmogus/silent-hill-decomp",
+        };
         public const string RealtimeIndexUrl     = RealtimeReleaseBase + "realtime.json";
         public const string RealtimeChangelogUrl = RealtimeReleaseBase + "CHANGELOG_REALTIME.md";
         public const string RealtimeChangelogFile = "CHANGELOG_REALTIME.md";
@@ -80,6 +85,11 @@ namespace SilentHillPC_Launcher
             var s = new LauncherSettings();
             var url = cfg.Get("launcher_repo_url", "");
             if (!string.IsNullOrWhiteSpace(url)) s.RepoUrl = url.Trim();
+            string o, r;
+            if (s.TryGetOwnerRepo(out o, out r))
+                foreach (var main in MainProjectRepos)
+                    if (string.Equals(o + "/" + r, main, StringComparison.OrdinalIgnoreCase))
+                        s.RepoUrl = DefaultRepoUrl;
             s.Branch = (cfg.Get("launcher_branch", "") ?? "").Trim();
             var build = cfg.Get("launcher_build", "latest");
             s.Build = string.IsNullOrWhiteSpace(build) ? "latest" : build.Trim();

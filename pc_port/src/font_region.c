@@ -17,6 +17,7 @@
 #include "pc_big_lm.h"                  /* Pc_LooseFOpen */
 #include "pc_config.h"
 #include "sh_log.h"
+#include "silentresident/sr.h"
 
 /* US kerning table — must stay byte-identical to FONT_12X16_GLYPH_WIDTHS in
  * text_draw.c (the draw sites read it through g_FontLayout on PC). */
@@ -1554,6 +1555,10 @@ int Font_IsTextGlyphPrim(int tpage, int clut)
 
     (void)tpage;
     if (c == Pc_KanjiClutId())
+        return 1;
+    /* Silent Resident: the stock Latin font, US strip (304,511) and PAL grid
+     * (816,255), smeared into swollen letters on messages and the title. */
+    if (Sr_Active() && (c == 0x7FD3 || c == ((GRID_CLUT_Y << 6) | (GRID_CLUT_X >> 4))))
         return 1;
     /* An HD Cyrillic font is drawn art with real edges, and smooths like the
      * Latin one. */

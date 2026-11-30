@@ -11,6 +11,8 @@
 #include "bodyprog/bodyprog.h"
 #include "bodyprog/savegame.h"
 #include "sh_log.h"
+#include "pc_config.h"
+#include "fmv/fmv_player.h"
 
 #include "sr.h"
 
@@ -37,6 +39,26 @@ int Sr_DemoSpawnPoint(void)
     if (!Sr_DemoActive() || g_SavegamePtr == NULL || g_SavegamePtr->mapIdx != MapIdx_MAP3_S03)
         return -1;
     return SR_DEMO_POINT;
+}
+
+/* RE1's Capcom logo (Movie/capcom.avi, Cinepak) ahead of the Konami logo. Only
+ * ffmpeg decodes Cinepak, so without it the boot goes on without the logo. */
+void Sr_PlayBootLogo(void)
+{
+    extern int g_PcFmvClockDiscard;
+    char       path[512];
+
+    if (!Sr_Active() || g_PcConfig.skipIntros)
+        return;
+    if (!SrData_ResolvePath("Movie/capcom.avi", path, sizeof(path)))
+    {
+        SH_DBG("[SR] boot logo: Movie/capcom.avi not found under the RE1 data");
+        return;
+    }
+    if (FMV_PlayFile(path) == 0)
+        g_PcFmvClockDiscard = 1;
+    else
+        SH_DBG("[SR] boot logo: %s did not play (ffmpeg missing or decode failed)", path);
 }
 
 static void demo_slot(SrSlot* s, int reId, int qty)

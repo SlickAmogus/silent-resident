@@ -2337,6 +2337,19 @@ cleanup:
 #undef swr_get_out_samples
 #endif /* SH_FMV_FFMPEG */
 
+extern "C" int FMV_PlayFile(const char* path)
+{
+#if defined(SH_FMV_FFMPEG)
+    if (path == NULL || !FfmpegAvailable())
+        return -1;
+    FMV_Init();
+    return PlayFromFFmpeg(path);
+#else
+    (void)path;
+    return -1;
+#endif
+}
+
 extern "C" int FMV_Play(int file_idx, int max_frames)
 {
     int table_idx = file_idx - FIRST_XA_FILE_IDX;

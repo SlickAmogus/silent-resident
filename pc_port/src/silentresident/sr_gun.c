@@ -657,6 +657,45 @@ static int SrGun_ShAttack(int w)
     }
 }
 
+/* SH's own kick on a downed enemy: func_8008B714 gives Kick against a target
+ * with CharaFlag_Unk2 its finisher damage (bodyprog_combat_8008A058.c:1558).
+ * The hit point is the target itself, since Harry's foot bone stays in idle. */
+static void SrGun_DispatchKick(struct _SubCharacter* player, s_PlayerExtra* extra)
+{
+    SrPlayer*             p = &g_SrPlayer;
+    const s_SubCharacter* n;
+    VECTOR3               pos;
+    s32                   weaponAttack = WEAPON_ATTACK(EquippedWeaponId_Kick, AttackInputType_Tap);
+    s8                    savedAttack  = g_SysWork.playerCombat.weaponAttack;
+    s16                   savedField0  = player->field_44.field_0;
+    s32                   savedStatus  = extra->model.anim.status;
+    s32                   ret;
+
+    if (p->deathStage != 0 || p->kickNpc < 0 || p->kickNpc >= NPC_COUNT_MAX)
+        return;
+    n = &g_SysWork.npcs[p->kickNpc];
+    if (n->model.charaId == Chara_None || n->health <= 0)
+        return;
+    pos.vx = n->position.vx + n->collision.shapeOffsets.box.vx;
+    pos.vy = n->position.vy;
+    pos.vz = n->position.vz + n->collision.shapeOffsets.box.vz;
+
+    g_SysWork.playerCombat.weaponAttack   = (s8)weaponAttack;
+    g_SysWork.playerCombat.attackPosition = pos;
+    player->field_44.field_0              = 1;
+    extra->model.anim.status |= 1;
+
+    ret = func_8008A0E4(1, weaponAttack, player, &pos, &g_SysWork.npcs[0],
+                        ratan2(pos.vx - player->position.vx, pos.vz - player->position.vz), Q12_ANGLE(90.0f));
+
+    extra->model.anim.status            = savedStatus;
+    player->field_44.field_0            = savedField0;
+    g_SysWork.playerCombat.weaponAttack = savedAttack;
+    SrAudio_Play(SR_SFX_BODY_THUD);
+    if (g_SrCfgDebug)
+        SH_DBG("[SR] kick npc %d -> %s (%d)", p->kickNpc, ret == NO_VALUE ? "no hit" : "hit", ret);
+}
+
 /* Replaces Player_CombatUpdate (game_sys_states.c:378-389). Runs after the
  * draw, where SH dispatches its own hits, so the muzzle comes from the pose
  * that was just drawn. */
@@ -675,6 +714,11 @@ void Sr_CombatUpdate(struct _SubCharacter* player)
 
     if (!Sr_Active() || player == NULL)
         return;
+    if (p->kickPending)
+    {
+        p->kickPending = 0;
+        SrGun_DispatchKick(player, extra);
+    }
     if (!p->shotPending)
         return;
     p->shotPending = 0;

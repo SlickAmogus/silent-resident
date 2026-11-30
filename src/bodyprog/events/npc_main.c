@@ -22,6 +22,7 @@
 
 #ifdef SH_PC_PORT
 #include "pc_config.h"
+#include "silentresident/sr.h"
 static s32 Camera_Distance2dGet(const VECTOR3* pos);
 extern int g_DebugAnimKfView;
 extern int g_DebugViewNpcSlot;
@@ -666,6 +667,14 @@ void Game_NpcUpdate(void) // 0x80038354
                 }
             }
 
+#ifdef SH_PC_PORT
+            /* An SR zombie borrows the Chicken id, which the global chara pool
+             * loads and the no-AI path below would pose and draw. */
+            if (Sr_Active() && SrZombie_IsZombieNpc(k) >= 0)
+            {
+                continue;
+            }
+#endif
             npc->model.anim.flags |= AnimFlag_Unlocked;
 
             animDataInfoIdx = g_CharaAnimDataIdxs[npc->model.charaId];

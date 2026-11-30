@@ -670,6 +670,55 @@ static void SrCtl_Frame2(void)
     }
 }
 
+extern bool func_8007F95C(void);
+
+/* SH's stomp/kick finisher (func_8007F95C picks a downed enemy in reach in
+ * front, player_control.c:7458), which Harry's bypassed upper body would run. */
+static int SrCtl_TryKick(void)
+{
+    SrPlayer* p = &g_SrPlayer;
+    int       idx;
+
+    if (!(g_SrPad.pressed & (SR_PAD_FIRE | SR_PAD_CHECK)) || !func_8007F95C())
+        return 0;
+    idx = g_SysWork.targetNpcIdx;
+    g_SysWork.targetNpcIdx = NO_VALUE;
+    if (idx < 0 || idx >= NPC_COUNT_MAX || SrZombie_IsZombieNpc(idx) >= 0)
+        return 0;
+    if (SrZombie_JillKickStep(1, NULL) < 0)
+        return 0;
+    p->behavior = SR_BHV_KICK;
+    p->phase    = 0;
+    p->kickNpc  = (int16_t)idx;
+    {
+        const s_SubCharacter* n  = &g_SysWork.npcs[idx];
+        const s_SubCharacter* me = &g_SysWork.playerWork.player;
+
+        p->angle = (int16_t)Sr_ReYawFromSh(ratan2(n->position.vx - me->position.vx, n->position.vz - me->position.vz) & 0xFFF);
+    }
+    return 1;
+}
+
+/* Hit on frame 10 of the kick-off, roughly where the heel lands. */
+static void SrCtl_Kick(void)
+{
+    SrPlayer* p = &g_SrPlayer;
+    int       frame = 0;
+    int       r     = SrZombie_JillKickStep(0, &frame);
+
+    if (p->phase == 0 && (frame >= 10 || r != 0))
+    {
+        p->kickPending = 1;
+        p->phase       = 1;
+    }
+    if (r != 0)
+    {
+        p->behavior = SR_BHV_IDLE;
+        p->phase    = 0;
+        SrCtl_SyncWeaponModel();
+    }
+}
+
 /* Hurt reaction: BODY 1 (20 frames), no input until it wraps. */
 static void SrCtl_Hurt(void)
 {
@@ -718,6 +767,11 @@ void SrCtl_GameplayTick(void)
         SrCtl_Hurt();
         return;
     }
+    if (p->behavior == SR_BHV_KICK)
+    {
+        SrCtl_Kick();
+        return;
+    }
     if (p->behavior == SR_BHV_RUN)
     {
         SrCtl_Run();
@@ -728,6 +782,8 @@ void SrCtl_GameplayTick(void)
         SrGun_Tick();
         return;
     }
+    if (SrCtl_TryKick())
+        return;
 
     /* player_ctrl_frame0 0x00495320: input, then the frame-2 table. A gun
      * raise has no frame-2 entry, so its handler first runs next tick. */

@@ -382,6 +382,7 @@ enum
     SR_BHV_GUN_LOWER  = 0x17,
     SR_BHV_GUN_RELOAD = 0x18,
     SR_BHV_HURT       = 0x64,
+    SR_BHV_KICK       = 0x65, /* SR-only: SH's finisher on a downed SH enemy */
     SR_BHV_PUPPET     = 0xF0  /* SR-only: SH script owns Harry, Jill mimics */
 };
 
@@ -430,6 +431,10 @@ typedef struct
     uint8_t  shotWeapon;   /* RE weapon id */
     int16_t  shotYaw;      /* SH Q12 yaw */
     int16_t  shotPitch;    /* SH convention: Q12_ANGLE(90) level, >90 up */
+
+    /* Kick queued on the kick motion's hit frame, dispatched like a shot. */
+    uint8_t  kickPending;
+    int16_t  kickNpc;      /* g_SysWork.npcs[] index */
 } SrPlayer;
 
 extern SrPlayer g_SrPlayer;
@@ -722,6 +727,7 @@ int  SrZombie_IsZombieNpc(int npcIdx);
  * takes RE damage for this weapon and aim. */
 void SrZombie_AfterShot(int reWeapon, int aimflags);
 void SrZombie_DrawAll(void);     /* world character pass, next to the player */
+int  SrZombie_JillKickStep(int restart, int* frame); /* -1 no model, 1 wrapped, else 0 */
 int  SrZombie_ConsoleCmd(const char* args, char* out, int outSize);
 
 /* Demo (sr_demo): New Game lands in Room 302 of the Otherworld hospital. */
@@ -729,6 +735,7 @@ int  Sr_DemoActive(void);
 int  Sr_DemoMapName(char* out, int outSize); /* 1 and the map to boot when the demo owns New Game */
 void Sr_DemoGear(void);                      /* after the auto-equip: RE loadout */
 int  Sr_DemoSpawnPoint(void);                /* mapPoints index for the New Game spawn, -1 = vanilla */
+void Sr_PlayBootLogo(void);                  /* RE1 Capcom logo after the warning screen */
 
 #ifdef __cplusplus
 }

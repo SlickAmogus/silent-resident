@@ -2256,6 +2256,7 @@ void MainLoop(void) // 0x80032EE0
         const int prevHor = g_PcHorPlusEnabled;
         g_PcHorPlusEnabled = 0;
         Pc_PlayWarningScreen();
+        Sr_PlayBootLogo();
         g_PcHorPlusEnabled = prevHor;
     }
 #endif

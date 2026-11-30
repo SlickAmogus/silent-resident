@@ -18,6 +18,10 @@ extern "C" {
 /* Play an FMV by file table index. Returns 0 on success, -1 if file not found. */
 int FMV_Play(int file_idx, int max_frames);
 
+/* Play any movie file by path through ffmpeg. -1 when ffmpeg is not present or
+ * the file cannot be decoded. */
+int FMV_PlayFile(const char* path);
+
 /* Initialize/shutdown GL resources (call once at startup/exit) */
 void FMV_Init(void);
 void FMV_Shutdown(void);

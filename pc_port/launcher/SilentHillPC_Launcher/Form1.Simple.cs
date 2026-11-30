@@ -34,7 +34,9 @@ public partial class Form1
     }
     private readonly Dictionary<Control, SimpleHome> _simpleHomes = new Dictionary<Control, SimpleHome>();
 
-    private const string SimpleTitle = "SILENT HILL PC";
+    private const string SimpleTitle = "SILENT RESIDENT";
+    private const string SimpleTitleUrl = "https://github.com/SlickAmogus/silent-resident";
+    private Rectangle _sTitleRect;
     private const int SimpleCustom = 8; // the list's last row; never clicked, only shown
     private static readonly string[] SimplePresetNames =
     {
@@ -257,6 +259,7 @@ public partial class Form1
         if (SimpleCrtRect.Contains(p))      return 13;
         if (SimpleModeSimple.Contains(p))   return 20;
         if (SimpleModeAdvanced.Contains(p)) return 21;
+        if (_sTitleRect.Contains(p))        return 30;
         return 0;
     }
 
@@ -269,6 +272,11 @@ public partial class Form1
         }
         if (e.Button != MouseButtons.Left) return;
         int hit = SimpleHit(SimpleUnscale(e.Location));
+        if (hit == 30)
+        {
+            try { Process.Start(SimpleTitleUrl); } catch { }
+            return;
+        }
         if (hit >= 1 && hit <= SimpleCustom) { _sPresetIdx = hit - 1; SimpleApplyPreset(_sPresetIdx); SimpleApplyWindow(); _sCustomRes = SimpleResolutionIsCustom(_sPresetIdx); }
         else if (hit == 10)
         {
@@ -339,6 +347,8 @@ public partial class Form1
         using (var item  = new Font("Segoe UI", 11f))
         {
             SimpleOutlined(g, SimpleTitle, title, Color.FromArgb(214, 70, 56), new RectangleF(SimpleLeft - 2, 18, 680, 50));
+            var tsz = g.MeasureString(SimpleTitle, title);
+            _sTitleRect = new Rectangle(SimpleLeft - 2, 18, (int)tsz.Width, (int)tsz.Height);
             SimpleOutlined(g, Loc.T("Quality"), item, SimpleDim, new RectangleF(SimpleLeft, 70, 400, 24));
             SimpleOutlined(g, Loc.T("Options"), item, SimpleDim, new RectangleF(SimpleRight, 70, 240, 24));
 

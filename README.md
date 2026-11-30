@@ -45,8 +45,10 @@ pc_port/build/
     Silent Hill (USA).bin      <- your Silent Hill disc image
     re1/
       USA/                     <- the USA folder from Resident Evil PC
-        Data/  Effspr/  Enemy/  Item_m2/  Players/  Sound/  ...
+        Data/  Effspr/  Enemy/  Item_m2/  Movie/  Players/  Sound/  ...
 ```
+
+`Movie/capcom.avi` is RE1's Capcom logo, which plays at startup before the Konami logo. It is a Cinepak video, so it needs the optional ffmpeg runtime, the same one the main project uses for replacement movies. Without ffmpeg or the file, the game skips the logo.
 
 If your RE1 files live somewhere else, point `re1_path` in `config.cfg` at the folder that contains `USA`.
 
@@ -55,6 +57,7 @@ If your RE1 files live somewhere else, point `re1_path` in `config.cfg` at the f
 Run `SilentHillPC.exe`, wait for the Resident Evil title, and choose **NEW GAME**. You start in Room 302 with a Beretta, a shotgun, ammo, a green herb and ink ribbons. More supplies are in the item box. Save at the notebook in the room.
 
 - **Camera:** the default is Silent Hill's classic camera. Press **F9** (or click the right stick) to cycle third person, over the shoulder, first person and back to classic. This lasts for the session and is never saved to your config.
+- **Finishing Silent Hill enemies:** stand next to a knocked-down Silent Hill enemy and press fire (without aiming) or action to stamp on it.
 - **Zombies:** each room spawns some RE zombies. Save rooms never get any. They grab and bite, so mash directions and buttons to break free. A close shotgun blast can take a head off, and a shotgun aimed low can take their legs and leave them crawling.
 
 ### Settings (`config.cfg`)

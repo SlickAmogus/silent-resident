@@ -87,6 +87,8 @@ typedef struct SrZombieTag
     int16_t moanCd;
     int16_t biteTick;
     int16_t stuckTicks;
+    int16_t grabCd;       /* ticks before this zombie may grab again */
+    int16_t kickedBack;   /* ticks of slide away after being kicked off a leg */
     int32_t accX, accZ;   /* Q12 translation owed to collision this frame */
     int32_t grabX, grabZ; /* Q12 grab point */
     uint32_t pathTick;
@@ -131,6 +133,9 @@ static const uint8_t s_lieTbl[16]     = { 2, 4, 4, 4, 4, 4, 4, 6, 6, 6, 6, 6, 6,
 static const uint8_t s_reactTbl[14]   = { 0, 0, 5, 0, 2, 0, 0, 4, 4, 0, 0, 0, 0, 0 };
 static const uint8_t s_grabAnim[4]    = { 17, 20, 23, 26 };
 static const uint8_t s_grabJill[4]    = { 0, 3, 6, 9 };
+/* The leg grab from behind ends in motion 11, Jill stamping the crawler off.
+ * The front one (8) turns her half round and only looks right in the grab. */
+#define SR_Z_KICK_MOTION 11
 
 extern u8 g_PcNpcDebugSpawned[NPC_COUNT_MAX];
 
@@ -681,8 +686,7 @@ static void z_jill_tick(SrZombie* z)
             {
                 if (s_jillAnimIdx == 2 || s_jillAnimIdx == 8)
                     g_SrPlayer.angle = (int16_t)((g_SrPlayer.angle + 0x800) & 0xFFF);
-                if (s_jillAttackTimer == 0)
-                    s_jillAttackTimer = 150;
+                s_jillAttackTimer = 150;
                 s_grabber             = -1;
                 s_jillPhase           = 0;
                 g_SrPlayer.behavior   = SR_BHV_IDLE;
@@ -695,6 +699,30 @@ static void z_jill_tick(SrZombie* z)
         default:
             break;
     }
+}
+
+/* RE1 has no kick for Jill outside the leg grab; its kick-off is the only one
+ * there is, in the zombie's DAMAGE bank. Returns -1 with no zombie model, 1 on
+ * the tick the motion wraps, else 0. */
+int SrZombie_JillKickStep(int restart, int* frame)
+{
+    const SrBank* bank = NULL;
+    int           i;
+
+    for (i = 0; i < SR_Z_VARIANTS && bank == NULL; i++)
+        if (s_model[i].ok && s_model[i].emd.damage.motionCount > SR_Z_KICK_MOTION)
+            bank = &s_model[i].emd.damage;
+    if (bank == NULL)
+        return -1;
+    if (restart)
+    {
+        SrAnim_NewMotion(&g_SrJillAnim, SR_Z_KICK_MOTION);
+        g_SrJillAnim.blend = 0;
+    }
+    i = SrAnim_JointMove(&g_SrJillAnim, bank, 0, 0x400);
+    if (frame != NULL)
+        *frame = g_SrJillAnim.frame;
+    return i ? 1 : 0;
 }
 
 /* ---- the state machine ------------------------------------------------- */
@@ -723,7 +751,12 @@ static int z_try_grab(SrZombie* z)
     int half  = z->prone ? 512 : 700;
     int range = z->prone ? 2200 : 1500;
 
-    if (s_grabber >= 0 || z->knock || g_SrPlayer.deathStage != 0 || SrItems_MenuOpen() || g_SrPlayer.puppet)
+    if (s_grabber >= 0 || z->knock || z->grabCd > 0 || g_SrPlayer.deathStage != 0 || SrItems_MenuOpen() ||
+        g_SrPlayer.puppet)
+        return 0;
+    /* A crawler re-grabs from where it was kicked off, inside its own reach,
+     * so without a pause Jill went straight from one bite to the next. */
+    if (s_jillAttackTimer > 120)
         return 0;
     if (z_dist_re(z) > range || !z_facing_player(z, half) || !z_los(z))
         return 0;
@@ -824,8 +857,10 @@ static void z_grab(SrZombie* z)
             if (z_move(z, 0))
             {
                 z->immune = 0;
+                z->grabCd = 90;
                 if (z->prone)
                 {
+                    z->kickedBack = 12;
                     z_to_crawl(z);
                 }
                 else
@@ -1203,6 +1238,13 @@ void SrZombie_Tick(void)
         npc->attackReceived = NO_VALUE;
         if (z->moanCd > 0)
             z->moanCd--;
+        if (z->grabCd > 0)
+            z->grabCd--;
+        if (z->kickedBack > 0)
+        {
+            z->kickedBack--;
+            z_add_speed(z, 40, 0x800);
+        }
 
         switch (z->state)
         {
