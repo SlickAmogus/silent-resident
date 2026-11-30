@@ -18,6 +18,12 @@ Two different renderers, two different rules:
           (Esc, PgUp, F10), Latin acronyms and Ё are all fine there.
 """
 
+# Written the same in Russian on purpose. lang_coverage.py reads this set and
+# counts these as chosen, so its report only lists what is really missing.
+SAME = {
+    'QUICK.HRTF',
+}
+
 # --- PC Options and the other game-font rows (Cyrillic only) ---------------
 MENU = {
     # Save/load screen, brightness and controller presets: raw literals
@@ -141,6 +147,50 @@ MENU = {
     'Circle':      'Круг',
     '30_Hz':       '30_Гц',
     '60_Hz':       '60_Гц',
+
+    # Title menu ACHIEVEMENTS row, Achievements and Controls screens. The
+    # Controls action labels have the 129 px before their colon.
+    'ACHIEVEMENTS':    'ДОСТИЖЕНИЯ',
+    'UNLOCKED':        'ПОЛУЧЕНО',
+    'LOCKED':          'НЕ_ПОЛУЧЕНО',
+    'Point':           'очко',
+    'Points':          'очк.',
+    'points':          'очк.',
+    'Gamepad_Icons':   'Значки_геймпада',
+    'Auto':            'Авто',
+    'PS_Classic':      'ПС_Классик',
+    'PS_Modern':       'ПС_Модерн',
+    'Xbox':            'Иксбокс',
+    'Nintendo':        'Нинтендо',
+    'Steam':           'Стим',
+    'Function':        'Функция',
+    'Keyboard':        'Клавиши',
+    'Controller':      'Геймпад',
+    'Reset':           'Сброс',
+    'Reset_controls?': 'Сбросить_управление?',
+    'Yes':             'Да',
+    'No':              'Нет',
+    'Move_Up':         'Вперед',
+    'Move_Down':       'Назад',
+    'Turn_Left':       'Налево',
+    'Turn_Right':      'Направо',
+    'Action_/_Shoot':  'Действ./огонь',
+    'Run':             'Бег',
+    'Sidestep_Left':   'Шаг_влево',
+    'Sidestep_Right':  'Шаг_вправо',
+    'View':            'Вид',
+    'Aim':             'Прицел',
+    'Pause':           'Пауза',
+    'Inventory':       'Инвентарь',
+    'Cycle_Weapons':   'Смена_оружия',
+    'Quick_Heal':      'Лечение',
+    'Quick_Turn':      'Разворот',
+    'Rear_Look':       'Взгляд_назад',
+    'Change_Camera':   'Смена_камеры',
+    'Swap_Shoulder':   'Смена_плеча',
+    'Quick_Options':   'Быстрое_меню',
+    'Quick_Save':      'Быстр._сохр.',
+    'Quick_Load':      'Быстр._загр.',
 }
 
 # --- Quick Options, Cheats/Debug, Controls panel, confirm boxes ------------
@@ -183,6 +233,8 @@ QUICK = {
     'Pixel Aspect': 'Форма пикселя',
     'OTS Aim (while in TPS)': 'Прицел из-за плеча (в режиме 3-го лица)',
     'Aim Zoom': 'Приближение при прицеливании',
+    'Rest Zoom': 'Приближение в покое',
+    'Crosshair Style': 'Вид прицела',
     'Rest X (left/right)': 'Покой X (влево/вправо)',
     'Rest Y (up/down)': 'Покой Y (вверх/вниз)',
     'Aim X (left/right)': 'Прицел X (влево/вправо)',
@@ -319,3 +371,96 @@ QUICK = {
 OTHER = {
     'ITEM_NAME.32': 'Ключ_от_вестибюля',
 }
+
+
+# Character Select / Additional Characters.
+QUICK = dict(globals().get('QUICK', {}))
+QUICK.update({
+    'Character Select': 'Выбор персонажа',
+    'Additional Characters...': 'Дополнительные персонажи...',
+    'Additional Characters': 'Дополнительные персонажи',
+    'No preview': 'Нет предпросмотра',
+    'Could not load that model': 'Не удалось загрузить модель',
+    'Back': 'Назад',
+    'OK': 'ОК',
+    'Original model': 'Исходная модель',
+    'Silent Hill 1 cast': 'Персонажи Silent Hill 1',
+    'Other': 'Другое',
+    'Replace your installed {name}?': 'Заменить установленного {name}?',
+    'Replace {n} installed file(s) in {name}?': 'Заменить установленные файлы ({n}) в {name}?',
+    'Restart the game to use the updated characters.': 'Перезапустите игру, чтобы использовать обновлённых персонажей.',
+    "Newer versions of jojo670's characters are available. Update them?": 'Доступны новые версии персонажей jojo670. Обновить?',
+    '(update)': '(обновление)',
+    'Download Preview': 'Скачать предпросмотр',
+    'Downloadable Characters': 'Персонажи для загрузки',
+    'Installed Characters': 'Установленные персонажи',
+    'Choose a Model': 'Выберите модель',
+    'Downloadable': 'Для загрузки',
+    'Locally installed': 'Установленные',
+    'Loading the list...': 'Загрузка списка...',
+    'Could not reach the list.': 'Не удалось получить список.',
+    'Nothing here yet.': 'Пока ничего нет.',
+    'Fetching the character list...': 'Получение списка персонажей...',
+    'Downloading {name}...': 'Загрузка: {name}...',
+    'Downloading the preview of {name}...': 'Загрузка предпросмотра: {name}...',
+    'Installed {name}': 'Установлено: {name}',
+    'Removed {name}': 'Удалено: {name}',
+    '{name}: download failed': '{name}: ошибка загрузки',
+    '{name}: could not install': '{name}: не удалось установить',
+    '{name}: preview failed': '{name}: ошибка предпросмотра',
+    'The character list could not be downloaded': 'Не удалось загрузить список персонажей',
+    '{name} enabled': '{name}: включено',
+    '{name} disabled': '{name}: выключено',
+    'Harry': 'Гарри',
+    'Cybil': 'Сибил',
+    'Monster Cybil': 'Сибил-монстр',
+    'Lisa': 'Лиза',
+    'Bloody Lisa': 'Окровавленная Лиза',
+    'Dahlia': 'Далия',
+    'Kaufmann': 'Кауфман',
+    'Cheryl': 'Шерил',
+    'Alessa': 'Алесса',
+    'Ghost Alessa': 'Призрак Алессы',
+    'Incubator': 'Инкубатор',
+    'Ghost Doctor': 'Призрачный доктор',
+    'Puppet Nurse': 'Медсестра-марионетка',
+    'Puppet Doctor': 'Доктор-марионетка',
+})
+
+
+# Character Select / Additional Characters.
+QUICK = dict(globals().get('QUICK', {}))
+QUICK.update({
+    '(custom copy in use)': '(используется своя копия)',
+})
+
+
+# Character Select / Additional Characters.
+QUICK = dict(globals().get('QUICK', {}))
+QUICK.update({
+    "Don't ask again": 'Больше не спрашивать',
+})
+
+
+# Character Select / Additional Characters.
+QUICK = dict(globals().get('QUICK', {}))
+QUICK.update({
+    'Your QoL character packs are now part of Additional Characters. Download the new versions?': 'Ваши наборы персонажей QoL теперь входят в дополнительных персонажей. Скачать новые версии?',
+})
+
+
+# Character Select / Additional Characters.
+QUICK = dict(globals().get('QUICK', {}))
+QUICK.update({
+    'Load Preview': 'Загрузить предпросмотр',
+})
+
+
+# Character Select / Additional Characters.
+QUICK = dict(globals().get('QUICK', {}))
+QUICK.update({
+    '(download in use)': '(используется загрузка)',
+    'no version': 'без версии',
+    '{a} is already installed from {b} ({c}). The download ({d}) will be used instead. Download it?': '{a} уже установлен из {b} ({c}). Вместо него будет использоваться загрузка ({d}). Скачать?',
+    '{a} of these characters are already installed from packs. The downloads will be used instead. Download them?': '{a} из этих персонажей уже установлены из наборов. Вместо них будут использоваться загрузки. Скачать?',
+})

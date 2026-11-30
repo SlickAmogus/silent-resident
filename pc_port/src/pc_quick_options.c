@@ -31,11 +31,16 @@
 #include "pc_quick_options.h"
 #include "pc_mouse_click_icons.h"
 #include "pc_dpad_icons.h"
+#include "pc_bind_input.h"
 #include "pc_bind_panel.h"
+#include "pc_chara_select.h"
+#include "pc_native_menu_draw.h"
 #include "pc_mouse_cursor.h"
 #include "pc_config.h"
 #include "lang_text.h"
 #include "pc_cheats.h"
+#include "pc_confirm_dialog.h"
+#include "pc_reset_settings.h"
 #include "control_style.h"
 #include "lang_quick.h"
 #include "sh_log.h"
@@ -68,14 +73,18 @@ enum { QO_X_SHADOW = 0, QO_X_SPEAKERS, QO_X_BGM, QO_X_SFX,
        QO_X_TPSRESTZOOM, QO_X_OTSRESTZOOM,
        QO_X_TPSRESTX, QO_X_TPSRESTY, QO_X_TPSAIMX, QO_X_TPSAIMY,
        QO_X_OTSRESTX, QO_X_OTSRESTY, QO_X_OTSAIMX, QO_X_OTSAIMY,
-       QO_X_DREAMSTR, QO_X_DREAMBLUR, QO_X_DPADMOVE, QO_X_CROSSHAIRSTYLE };
+       QO_X_DREAMSTR, QO_X_DREAMBLUR, QO_X_DPADMOVE, QO_X_CROSSHAIRSTYLE,
+       QO_X_LINEGAP, QO_X_CHARALIGHT, QO_X_PPLIGHT, QO_X_HEROLIGHT, QO_X_HEROLIGHTFL, QO_X_FACEANIM,
+       QO_X_CROSSHAIRMELEE, QO_X_AUTORELOAD, QO_X_WORLDVIS, QO_X_FLASHAIM,
+       QO_X_PRESET, QO_X_SDITHER, QO_X_CFGMODE, QO_X_RES, QO_X_BUTTONSPRINT, QO_X_PGXPSNOW };
 extern const char* PcOpt_QuickExtraLabel(int which, char* buf, int bufsz);
 extern void        PcOpt_QuickExtraAdjust(int which, int dir);
 extern void        PcOpt_QuickViewReset(int mode);
 
+#define QO_X_QUICK_WEAPONS 1000
 #define QO_GARBAGE  48
-#define QO_MAX_ROWS 16
-#define QO_PAGES    10
+#define QO_MAX_ROWS 17
+#define QO_PAGES    11
 /* Every page lays out on the same row pitch -- the pitch QO_ROW_SLOTS rows
  * would get in the full-height panel -- and the panel shrinks to its rows.
  * Deriving the pitch from each page's own row count made the text a different
@@ -111,14 +120,50 @@ typedef struct
 #define QO_NAV_ROW   { ROW_PAGE,  NULL, 0, "Previous / Next" }
 #define QO_CLOSE_ROW { ROW_CLOSE, NULL, 0, "Close" }
 
+/* Graphics is two pages: with PGXP added, one page held more rows than the
+ * panel has slots (QO_ROW_SLOTS). The first holds what costs frame time. */
 static const QoRowDef s_pageGfx1[] = {
+    { ROW_EXTRA, NULL, QO_X_CFGMODE,        "Config Mode" },
+    { ROW_OPT,   "fullscreen",           0, NULL },  /* Window_Mode */
+    /* Simple mode had the only Resolution row; advanced had none at all. */
+    { ROW_EXTRA, NULL, QO_X_RES,            "Resolution" },
+    { ROW_OPT,   "render_scale",         0, NULL },
     { ROW_OPT,   "texture_filter",       0, NULL },  /* Texture_Filter */
+    /* Was the "Dither" step of Texture_Filter before the two rows split. */
+    { ROW_OPT,   "dithering",            0, NULL },  /* Dithering */
+    { ROW_OPT,   "use_pgxp",             0, NULL },  /* PGXP */
+    { ROW_EXTRA, NULL, QO_X_PGXPSNOW,       "PGXP Affects Snow" },  /* PGXP on only: qo_gfx1_page */
     { ROW_OPT,   "msaa",                 0, NULL },  /* Antialiasing (restart) */
+    { ROW_OPT,   "fps_cap",              0, NULL },  /* FPS_Limit */
+    QO_NAV_ROW,
+    QO_CLOSE_ROW,
+};
+
+static const QoRowDef s_pageGfx1b[] = {
+    /* From the first page, which the PGXP snow row filled. */
+    { ROW_OPT,   "weather_sim_hz",       0, NULL },  /* Weather_Rate: 30 or 60 Hz */
     { ROW_OPT,   "post_process",         0, NULL },
     { ROW_OPT,   "tonemap",              0, NULL },
     { ROW_OPT,   "fog_strength",         0, NULL },
+    { ROW_EXTRA, NULL, QO_X_WORLDVIS,       "World Visibility" },  /* fog below 1.0 only: qo_gfx1b_page */
     { ROW_OPT,   "bullet_decals",        0, NULL },
-    { ROW_OPT,   "weather_sim_hz",       0, NULL },  /* Weather_Rate: 30 or 60 Hz */
+    { ROW_EXTRA, NULL, QO_X_FACEANIM,       "Character Face Animation (WIP)" },
+    QO_NAV_ROW,
+    QO_CLOSE_ROW,
+};
+
+/* Simple mode: the launcher's quality presets own the graphics settings, so
+ * the two graphics pages are this one and the Lighting page is skipped. */
+static const QoRowDef s_pageGfxSimple[] = {
+    { ROW_EXTRA, NULL, QO_X_CFGMODE,        "Config Mode" },
+    { ROW_EXTRA, NULL, QO_X_PRESET,         "Quality" },
+    { ROW_EXTRA, NULL, QO_X_RES,            "Resolution" },
+    { ROW_OPT,   "fullscreen",           0, NULL },  /* Window_Mode */
+    { ROW_OPT,   "render_scale",         0, NULL },
+    { ROW_EXTRA, NULL, QO_X_SDITHER,        "Dithering" },
+    { ROW_OPT,   "post_process",         0, NULL },
+    { ROW_OPT,   "tonemap",              0, NULL },
+    { ROW_EXTRA, NULL, QO_X_FACEANIM,       "Character Face Animation (WIP)" },
     QO_NAV_ROW,
     QO_CLOSE_ROW,
 };
@@ -127,9 +172,14 @@ static const QoRowDef s_pageGfx2[] = {
     { ROW_OPT,   "flashlight_mode",      0, NULL },
     { ROW_OPT,   "flashlight_intensity", 0, NULL },
     { ROW_OPT,   "flashlight_size",      0, NULL },
-    { ROW_EXTRA, NULL, QO_X_SHADOW,         "Shadow Resolution" },
+    { ROW_EXTRA, NULL, QO_X_FLASHAIM,       "Flashlight Follows Aim" },
+    { ROW_EXTRA, NULL, QO_X_SHADOW,        "Shadow Resolution" },
     { ROW_EXTRA, NULL, QO_X_DREAMBLUR,      "Dream Blur" },  /* not in the PC Options table: that page is full */
     { ROW_EXTRA, NULL, QO_X_DREAMSTR,       "Dream Blur Strength" },
+    { ROW_EXTRA, NULL, QO_X_CHARALIGHT,     "Addon Character Lighting" },
+    { ROW_EXTRA, NULL, QO_X_PPLIGHT,        "Per-Pixel Lighting" },
+    { ROW_EXTRA, NULL, QO_X_HEROLIGHT,      "Hero Light" },
+    { ROW_EXTRA, NULL, QO_X_HEROLIGHTFL,    "Hero Light with Flashlight" },
     QO_NAV_ROW,
     QO_CLOSE_ROW,
 };
@@ -145,7 +195,7 @@ static const QoRowDef s_pageHud[] = {
     /* Quick menu only: crosshair_style has no row in the PC Options table and
      * does not get one, that page keeps its slack for the next HUD setting. */
     { ROW_EXTRA, NULL, QO_X_CROSSHAIRSTYLE,  "Crosshair Style" },
-    { ROW_OPT,   "text_size",            0, NULL },
+    { ROW_EXTRA, NULL, QO_X_CROSSHAIRMELEE,  "Hide Crosshair for Melee" },
     { ROW_OPT,   "low_health_glow",      0, NULL },
     QO_NAV_ROW,
     QO_CLOSE_ROW,
@@ -156,6 +206,7 @@ static const QoRowDef s_pageAudio[] = {
     { ROW_EXTRA, NULL, QO_X_BGM,            "Music Volume" },
     { ROW_EXTRA, NULL, QO_X_SFX,            "Effects Volume" },
     { ROW_OPT,   "fmv_volume",           0, NULL },
+    { ROW_EXTRA, NULL, QO_X_LINEGAP,        "Dialog Pause" },
     QO_NAV_ROW,
     QO_CLOSE_ROW,
 };
@@ -170,7 +221,10 @@ static const QoRowDef s_pageControls[] = {
     { ROW_OPT,   "invert_mouse_y",         0, NULL },
     { ROW_OPT,   "invert_controller_y",    0, NULL },
     { ROW_OPT,   "aim_assist",             0, NULL },
+    { ROW_EXTRA, NULL, QO_X_QUICK_WEAPONS, "Quick Weapon Switching" },
     { ROW_EXTRA, NULL, QO_X_DPADMOVE,        "Disable D-pad for Movement" },
+    { ROW_EXTRA, NULL, QO_X_AUTORELOAD,      "Auto Reload" },
+    { ROW_EXTRA, NULL, QO_X_BUTTONSPRINT,    "Always use button based sprinting" },
     { ROW_ACTION, NULL, QO_A_KEYBINDS,       "Edit Keybinds" },
     QO_NAV_ROW,
     QO_CLOSE_ROW,
@@ -354,15 +408,86 @@ static const QoRowDef* qo_cheat_page(int cpage, int actions, int* count)
     return s_cheatRows[cpage][actions];
 }
 
-enum { QO_PG_GFX1 = 0, QO_PG_GFX2, QO_PG_HUD, QO_PG_AUDIO, QO_PG_VIEW,
+/* World Visibility only exists below fog 1.0, where the fog plane no longer
+ * ends the view, so the page drops the row otherwise. */
+static const QoRowDef* qo_gfx1b_page(int* count)
+{
+    static QoRowDef s_noWv[sizeof(s_pageGfx1b) / sizeof(s_pageGfx1b[0])];
+    static int      s_noWvCount = 0, s_lastShow = -1;
+    int             show = g_PcConfig.fogStrength < 1.0f;
+    int             i;
+
+    if (show != s_lastShow)
+    {
+        s_lastShow      = show;
+        s_viewRowsDirty = 1;
+    }
+    if (show)
+    {
+        *count = (int)(sizeof(s_pageGfx1b) / sizeof(s_pageGfx1b[0]));
+        return s_pageGfx1b;
+    }
+    if (s_noWvCount == 0)
+    {
+        for (i = 0; i < (int)(sizeof(s_pageGfx1b) / sizeof(s_pageGfx1b[0])); i++)
+            if (!(s_pageGfx1b[i].kind == ROW_EXTRA && s_pageGfx1b[i].extra == QO_X_WORLDVIS))
+                s_noWv[s_noWvCount++] = s_pageGfx1b[i];
+    }
+    *count = s_noWvCount;
+    return s_noWv;
+}
+
+/* PGXP Affects Snow means nothing with PGXP off, so the page drops the row then. */
+static const QoRowDef* qo_gfx1_page(int* count)
+{
+    extern int      g_PsxUsePgxp;
+    static QoRowDef s_noSnow[sizeof(s_pageGfx1) / sizeof(s_pageGfx1[0])];
+    static int      s_noSnowCount = 0, s_lastShow = -1;
+    int             show = g_PsxUsePgxp != 0;
+    int             i;
+
+    if (show != s_lastShow)
+    {
+        s_lastShow      = show;
+        s_viewRowsDirty = 1;
+    }
+    if (show)
+    {
+        *count = (int)(sizeof(s_pageGfx1) / sizeof(s_pageGfx1[0]));
+        return s_pageGfx1;
+    }
+    if (s_noSnowCount == 0)
+    {
+        for (i = 0; i < (int)(sizeof(s_pageGfx1) / sizeof(s_pageGfx1[0])); i++)
+            if (!(s_pageGfx1[i].kind == ROW_EXTRA && s_pageGfx1[i].extra == QO_X_PGXPSNOW))
+                s_noSnow[s_noSnowCount++] = s_pageGfx1[i];
+    }
+    *count = s_noSnowCount;
+    return s_noSnow;
+}
+
+enum { QO_PG_GFX1 = 0, QO_PG_GFX1B, QO_PG_GFX2, QO_PG_HUD, QO_PG_AUDIO, QO_PG_VIEW,
        QO_PG_CHEATS1, QO_PG_CHEATS2, QO_PG_DEBUG1, QO_PG_DEBUG2, QO_PG_CONTROLS };
 
 #define QO_TABLE(t) (*count = (int)(sizeof(t) / sizeof((t)[0])), (t))
 
+/* The page `dir` steps from `page`, past the pages simple mode has no use for. */
+static int qo_page_step(int page, int dir)
+{
+    do
+        page = (page + dir + QO_PAGES) % QO_PAGES;
+    while (g_PcConfig.simpleMode && (page == QO_PG_GFX1B || page == QO_PG_GFX2));
+    return page;
+}
+
 static const QoRowDef* qo_page_rows(int page, int* count)
 {
+    if (g_PcConfig.simpleMode && page == QO_PG_GFX1)
+        return QO_TABLE(s_pageGfxSimple);
     switch (page)
     {
+        case QO_PG_GFX1:     return qo_gfx1_page(count);
+        case QO_PG_GFX1B:    return qo_gfx1b_page(count);
         case QO_PG_GFX2:     return QO_TABLE(s_pageGfx2);
         case QO_PG_HUD:      return QO_TABLE(s_pageHud);
         case QO_PG_AUDIO:    return QO_TABLE(s_pageAudio);
@@ -379,7 +504,7 @@ static const QoRowDef* qo_page_rows(int page, int* count)
 /* The title, and the Previous / Next row's destinations. No slashes in these:
  * the row already separates its two destinations with one. */
 static const char* const s_pageNames[QO_PAGES] = {
-    "Graphics", "Lighting & Effects", "HUD", "Audio", "View",
+    "Graphics", "Graphics 2", "Lighting & Effects", "HUD", "Audio", "View",
     "Cheats", "Cheat Actions", "Debug", "Debug Actions", "Controls" };
 
 /* ------------------------------------------------------------------ */
@@ -387,6 +512,7 @@ static const char* const s_pageNames[QO_PAGES] = {
 /* ------------------------------------------------------------------ */
 
 enum { QO_CLOSED = 0, QO_OPENING, QO_SHOWN, QO_CLOSING };
+static int    s_simpleOffer; /* the dialog that is up is the presets offer */
 static int    s_phase;
 static Uint32 s_phaseStart;
 #define QO_OPEN_MS  160u
@@ -402,7 +528,6 @@ static GLuint s_prog, s_vao, s_vbo;
 static GLint  s_locColor;
 static int    s_glReady;
 static GLuint s_texWhite;
-static GLuint s_texCursor;
 static GLuint s_garbage[QO_GARBAGE];
 static int    s_garbageCount;
 
@@ -416,6 +541,12 @@ static int            s_fontsScript = -1; /* Pc_LangQuickScript the face was pic
 /* Baked text, re-baked when the pixel size or the page changes; values are
  * re-baked whenever their text changes. */
 static GLuint s_texTitle, s_texHint, s_texHint2;
+/* The touch reset button: a ring and an R, drawn only while touch drives the
+ * menu; s_resetBtn is its centre and radius in viewport px for Update. */
+static GLuint s_texResetRing, s_texResetR;
+static int    s_resetRingW, s_resetRingH, s_resetRW, s_resetRH;
+static float  s_resetBtn[3];
+static int    s_hintResetMode = -1;
 static int    s_titleW, s_titleH, s_hintW, s_hintH, s_hint2W, s_hint2H;
 /* The Previous / Next row, in pieces so the mouse glyphs sit inline. */
 enum { QO_NAV_PREV = 0, QO_NAV_SLASH, QO_NAV_NEXT, QO_NAV_DEST, QO_NAV_ICON_R, QO_NAV_ICON_L,
@@ -443,6 +574,7 @@ static float s_geoListT, s_geoRowPitch, s_geoRowH, s_geoPanelL, s_geoPanelR;
  * Update's hit-test the same way the row geometry is. */
 static float s_panelOfsX, s_panelOfsY;
 static float s_geoTitleB, s_geoTitleT;
+static float s_geoPanelB; /* with s_geoTitleT, the panel's vertical extent */
 static int   s_dragging;
 static float s_dragLastX, s_dragLastY;
 static int   s_geoRows;
@@ -456,6 +588,9 @@ static GLuint s_ddTex[QO_DD_MAX];
 static int    s_ddW[QO_DD_MAX], s_ddH[QO_DD_MAX];
 static float  s_ddL, s_ddR, s_ddTop, s_ddRowH; /* published for the hit-test */
 static int    s_ddShown;
+/* Which list s_ddTex holds. The Map and Spawn rows share the cache, so a list
+ * opened after the other drew the first one's names until this was keyed. */
+static int    s_ddTexKey = -1;
 
 static int qo_row_is_list(const QoRowDef* r)
 {
@@ -952,9 +1087,11 @@ static GLuint qo_bake_once(const char* text, float px, int* outW, int* outH, int
     int   asc, desc, gap, W, H, i, pad = 1, prev = 0, stride;
     unsigned char *cov, *rgba, *scratch;
     GLuint tex;
+    char   visual[1024];
 
     if (!s_fontOk || !text || !text[0] || px < 4.0f)
         return 0;
+    text = Pc_LangVisual(text, visual, (int)sizeof(visual));
 
     scale = stbtt_ScaleForPixelHeight(&s_font, px);
     stbtt_GetFontVMetrics(&s_font, &asc, &desc, &gap);
@@ -1149,8 +1286,8 @@ static void qo_bake_nav(int page, int px, float avail)
     int  pass, i;
 
     snprintf(dest, sizeof(dest), "(%s  /  %s)",
-             Pc_LangQuick(s_pageNames[(page + QO_PAGES - 1) % QO_PAGES]),
-             Pc_LangQuick(s_pageNames[(page + 1) % QO_PAGES]));
+             Pc_LangQuick(s_pageNames[qo_page_step(page, -1)]),
+             Pc_LangQuick(s_pageNames[qo_page_step(page, +1)]));
 
     for (pass = 0; pass < 2; pass++)
     {
@@ -1196,15 +1333,14 @@ static void qo_free_text(void)
      *
      * EVERY handle held outside this function has to be dropped with them,
      * or it keeps pointing at a slot index that now belongs to a different
-     * image. The cursor is the one that is not in the loops below: after a
-     * page change it drew a label's pixels, then vanished once the index
-     * fell past the live slot count. Only slot 0, the white texel, survives
-     * a reset, because qo_atlas_reset re-claims it in place. */
+     * image. Only slot 0, the white texel, survives a reset, because
+     * qo_atlas_reset re-claims it in place. */
     qo_atlas_reset();
-    s_texCursor = 0; /* re-uploaded on the next draw */
     qo_retire(s_texTitle); s_texTitle = 0;
     qo_retire(s_texHint);  s_texHint  = 0;
     qo_retire(s_texHint2); s_texHint2 = 0;
+    qo_retire(s_texResetRing); s_texResetRing = 0;
+    qo_retire(s_texResetR);    s_texResetR    = 0;
     for (i = 0; i < QO_NAV_N; i++)
     {
         qo_retire(s_texNav[i]); s_texNav[i] = 0;
@@ -1219,6 +1355,7 @@ static void qo_free_text(void)
     {
         qo_retire(s_ddTex[i]); s_ddTex[i] = 0;
     }
+    s_ddTexKey = -1;
 }
 
 /* The overlay's baked textures have twice been seen drawing as solid blocks
@@ -1317,7 +1454,6 @@ static void qo_validate_cache(void)
     qo_validate(&s_texTitle,  "title");
     qo_validate(&s_texHint,   "hint");
     qo_validate(&s_texWhite,  "white");
-    qo_validate(&s_texCursor, "cursor");
     for (i = 0; i < QO_MAX_ROWS; i++)
     {
         qo_validate(&s_texLabel[i], "label");
@@ -1372,7 +1508,11 @@ static void qo_row_value(const QoRowDef* r, char* out, int n)
     }
     else if (r->kind == ROW_EXTRA)
     {
-        snprintf(out, (size_t)n, "%s", PcOpt_QuickExtraLabel(r->extra, buf, (int)sizeof(buf)));
+        if (r->extra == QO_X_QUICK_WEAPONS) {
+            extern int g_PcQuickWeaponsEnabled;
+            snprintf(out, (size_t)n, "%s", g_PcQuickWeaponsEnabled ? "On" : "Off");
+        } else
+            snprintf(out, (size_t)n, "%s", PcOpt_QuickExtraLabel(r->extra, buf, (int)sizeof(buf)));
     }
     else if (r->kind == ROW_CHEAT)
     {
@@ -1429,15 +1569,36 @@ void Pc_QuickOptions_Close(void)
      * menu's Update, so closing the menu under it left it on screen with
      * nothing able to close it. Whatever closes the menu closes it too. */
     Pc_BindPanel_Close();
+    Pc_CharaSelect_Close();
+    Pc_ConfirmDialog_Cancel();
     s_phase      = QO_CLOSING;
     s_phaseStart = SDL_GetTicks();
+}
+
+static void qo_set_page(int page);
+
+/* The one-time offer of the quality presets, for builds with no launcher: the
+ * panel opens on its Graphics page with the question over it. */
+void Pc_QuickOptions_OfferSimple(void)
+{
+    if (Pc_BindPanel_IsOpen() || Pc_CharaSelect_IsOpen() || Pc_ConfirmDialog_IsOpen())
+        return;
+    if (s_phase == QO_CLOSED || s_phase == QO_CLOSING)
+        qo_open();
+    if (s_phase == QO_CLOSED || s_phase == QO_CLOSING)
+        return;
+    PcConfig_SimpleOfferShown();
+    qo_set_page(QO_PG_GFX1);
+    s_simpleOffer = 1;
+    Pc_ConfirmDialog_Open("SIMPLE PRESETS",
+                          "Simple presets have been added to options, would you like to set these now?");
 }
 
 void Pc_QuickOptions_Toggle(void)
 {
     /* The keybind panel owns the keyboard while it is up -- F10 may be the
      * very key being bound -- so the toggle does nothing until it closes. */
-    if (Pc_BindPanel_IsOpen())
+    if (Pc_BindPanel_IsOpen() || Pc_CharaSelect_IsOpen())
         return;
     if (s_phase == QO_CLOSED || s_phase == QO_CLOSING)
         qo_open();
@@ -1535,9 +1696,26 @@ static void qo_activate(const QoRowDef* r, int dir)
             if (h) PcOpt_QuickAdjust(h, dir);
             break;
         }
-        case ROW_EXTRA: PcOpt_QuickExtraAdjust(r->extra, dir); break;
+        case ROW_EXTRA:
+            if (r->extra == QO_X_QUICK_WEAPONS) {
+                extern int g_PcQuickWeaponsEnabled;
+                extern void PcConfig_SaveKeyValues(const char* const*, const char* const*, int);
+                const char* key = "quick_weapon_switch";
+                const char* value;
+                g_PcQuickWeaponsEnabled = !g_PcQuickWeaponsEnabled;
+                value = g_PcQuickWeaponsEnabled ? "1" : "0";
+                PcConfig_SaveKeyValues(&key, &value, 1);
+            } else {
+                PcOpt_QuickExtraAdjust(r->extra, dir);
+                /* The other mode's Graphics page has other rows. */
+                if (r->extra == QO_X_CFGMODE) {
+                    s_viewRowsDirty = 1;
+                    qo_set_page(s_page);
+                }
+            }
+            break;
         case ROW_CHEAT: Pc_Cheats_Adjust(r->cpage, r->extra, dir); break;
-        case ROW_PAGE:  qo_beep(Sfx_MenuMove); qo_set_page(s_page + (dir < 0 ? -1 : +1)); qo_select_nav_row(); break;
+        case ROW_PAGE:  qo_beep(Sfx_MenuMove); qo_set_page(qo_page_step(s_page, dir < 0 ? -1 : +1)); qo_select_nav_row(); break;
         case ROW_CLOSE: qo_beep(Sfx_MenuCancel); Pc_QuickOptions_Close(); break;
         case ROW_ACTION: break; /* confirm-only; see the ROW_ACTION comment */
         default: break;
@@ -1647,9 +1825,79 @@ void Pc_QuickOptions_Update(int up, int down, int left, int right,
         Pc_BindPanel_Update();
         return;
     }
+    /* Character Select is a native screen drawn over the frozen world from
+     * MainLoop; it takes the pad straight from g_Controller0, which the host
+     * zeroes only after this returns. */
+    if (Pc_CharaSelect_IsOpen())
+    {
+        NmInput in;
+
+        NmInput_FromGame(&in);
+        if (!Pc_CharaSelect_Update(&in))
+            Pc_CharaSelect_Close();
+        return;
+    }
 
     if (s_phase != QO_SHOWN) /* ignore input while animating in/out */
         return;
+
+    /* Reset all settings: R, both triggers, or the touch button, then the same
+     * Yes/No as PC Options. The dialog reads the pointer itself. */
+    Pc_ResetSettings_Track();
+    if (Pc_ConfirmDialog_IsOpen())
+    {
+        extern void Pc_Options_ResetToDefaults(void);
+        int res = Pc_ConfirmDialog_Update(left, right, confirm, close);
+        if (s_simpleOffer)
+        {
+            /* Yes leaves the player on this page with the presets showing; No
+             * puts them back in the game. */
+            if (res == PC_CONFIRM_YES)
+            {
+                qo_beep(Sfx_MenuConfirm);
+                g_PcConfig.simpleMode = 1;
+                PcConfig_SaveKeyValue("simple_mode", "1");
+                s_viewRowsDirty = 1;
+                qo_set_page(QO_PG_GFX1);
+                s_sel = 1; /* the Quality row */
+            }
+            else if (res == PC_CONFIRM_NO)
+            {
+                qo_beep(Sfx_MenuCancel);
+                Pc_QuickOptions_Close();
+            }
+            if (res != PC_CONFIRM_NONE)
+                s_simpleOffer = 0;
+            return;
+        }
+        if (res == PC_CONFIRM_YES)
+        {
+            qo_beep(Sfx_MenuConfirm);
+            Pc_Options_ResetToDefaults();
+        }
+        else if (res == PC_CONFIRM_NO)
+            qo_beep(Sfx_MenuCancel);
+        return;
+    }
+    {
+        int   tapped = 0;
+        float tx, ty;
+
+        if (Pc_ResetSettings_InputMode() == PC_INPUT_TOUCH && s_resetBtn[2] > 0.0f &&
+            Pc_MouseCursor_LeftClicked() && Pc_MouseCursor_ViewportPos(&tx, &ty))
+        {
+            float dx = tx * s_vpW - s_resetBtn[0], dy = (1.0f - ty) * s_vpH - s_resetBtn[1];
+            tapped = dx * dx + dy * dy <= s_resetBtn[2] * s_resetBtn[2] * 1.6f;
+        }
+        if (tapped)
+            Pc_ResetSettings_TouchRequest();
+        if (Pc_ResetSettings_RequestEdge())
+        {
+            qo_beep(Sfx_MenuMove);
+            Pc_ConfirmDialog_Open("RESET SETTINGS", "Reset all settings to their defaults?");
+            return;
+        }
+    }
 
     /* Dropdown open: it owns every input until it closes. */
     if (s_ddRow >= 0 && s_ddRow < nRows && qo_row_is_list(&rows[s_ddRow]))
@@ -1658,6 +1906,9 @@ void Pc_QuickOptions_Update(int up, int down, int left, int right,
         int n = Pc_Cheats_ListCount(r->cpage, r->extra);
         int pick = -1, mMoved2, mClick2, wheel2;
         float mx2, my2;
+
+        if (n > QO_DD_MAX) n = QO_DD_MAX;
+        if (n <= 0) { s_ddRow = -1; return; }
 
         if (close) { qo_beep(Sfx_MenuCancel); s_ddRow = -1; return; }
         if (up)   s_ddSel = (s_ddSel + n - 1) % n;
@@ -1670,8 +1921,8 @@ void Pc_QuickOptions_Update(int up, int down, int left, int right,
          * the selection instead, which hover re-snapped to the line under the
          * cursor on the next jitter -- so with the pointer resting over the
          * list the wheel felt dead. */
-        wheel2 = Pc_MouseCursor_WheelStep();
-        if (wheel2) s_ddScroll += (wheel2 > 0) ? -1 : 1;
+        wheel2 = Pc_MouseCursor_WheelNotches();
+        if (wheel2) s_ddScroll -= wheel2 * 3;
         {
             int vis = (n < QO_DD_VISIBLE) ? n : QO_DD_VISIBLE;
             if (s_ddScroll > n - vis) s_ddScroll = n - vis;
@@ -1749,8 +2000,8 @@ void Pc_QuickOptions_Update(int up, int down, int left, int right,
     }
 
     if (pageNext || pagePrev) qo_beep(Sfx_MenuMove);
-    if (pageNext) qo_set_page(s_page + 1);
-    if (pagePrev) qo_set_page(s_page - 1);
+    if (pageNext) qo_set_page(qo_page_step(s_page, +1));
+    if (pagePrev) qo_set_page(qo_page_step(s_page, -1));
     rows = qo_page_rows(s_page, &nRows);
 
     if (up)   { s_sel = (s_sel + nRows - 1) % nRows; }
@@ -1773,10 +2024,13 @@ void Pc_QuickOptions_Update(int up, int down, int left, int right,
             if (mMoved) s_sel = row;
             if (mClick)
             {
+                float mid = (s_geoPanelL + s_geoPanelR) * 0.5f;
+
                 s_sel = row;
-                if (qo_row_is_list(&rows[row]) && mpx > (s_geoPanelL + s_geoPanelR) * 0.5f)
+                if (qo_row_is_list(&rows[row]) &&
+                    (Pc_LangQuickScript() == LANG_QUICK_SCRIPT_ARABIC ? mpx < mid : mpx > mid))
                 {
-                    /* Right half of a list row: open the dropdown on the value. */
+                    /* The value half of a list row (left in RTL): open the dropdown on the value. */
                     s_ddRow    = row;
                     s_ddSel    = Pc_Cheats_ListGet(rows[row].cpage, rows[row].extra);
                     s_ddScroll = s_ddSel - QO_DD_VISIBLE / 2;
@@ -1790,6 +2044,14 @@ void Pc_QuickOptions_Update(int up, int down, int left, int right,
             { s_sel = row; qo_activate(&rows[row], -1); }
             if (wheel && QO_IS_VALUE_ROW(rows[row].kind))
                 qo_activate(&rows[row], wheel > 0 ? +1 : -1);
+        }
+        else if ((mClick || mRClick) && !s_dragging &&
+                 !(inX && py >= s_geoPanelB && py <= s_geoTitleT))
+        {
+            /* A click beside the panel turns the page, the way the page row
+             * does: left forward, right back. */
+            qo_set_page(qo_page_step(s_page, mClick ? 1 : -1));
+            qo_beep(Sfx_MenuMove);
         }
     }
 
@@ -1862,6 +2124,7 @@ void Pc_QuickOptions_Draw(void)
     int   nRows;
     const QoRowDef* rows = qo_page_rows(s_page, &nRows);
     int   px, i;
+    const int rtl = (Pc_LangQuickScript() == LANG_QUICK_SCRIPT_ARABIC);
 
     GLint  prevProg = 0, prevVao = 0, prevBuf = 0, prevTex = 0, prevUnit = GL_TEXTURE0, prevAlign = 4;
     GLint  prevSrcRgb = GL_ONE, prevDstRgb = GL_ZERO, prevSrcA = GL_ONE, prevDstA = GL_ZERO;
@@ -1870,8 +2133,9 @@ void Pc_QuickOptions_Draw(void)
 
     if (s_phase == QO_CLOSED)
         return;
-    /* The keybind panel stands in for this menu while it is open. */
-    if (Pc_BindPanel_IsOpen())
+    /* The keybind panel and the character screen stand in for this menu
+     * while they are open. */
+    if (Pc_BindPanel_IsOpen() || Pc_CharaSelect_IsOpen())
         return;
 
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -1909,7 +2173,6 @@ void Pc_QuickOptions_Draw(void)
         s_atlasReady = 0;
         qo_free_text();   /* every slot handle refers to the dead atlas */
         s_texWhite   = 0;
-        s_texCursor  = 0;
         qo_atlas_ensure();
         qo_build_white();
     }
@@ -1990,6 +2253,10 @@ void Pc_QuickOptions_Draw(void)
         if (panelW > 0.90f * vpW) panelW = 0.90f * vpW;
         panelL   = vpW * 0.04f;
         panelB   = (vpH + fullH) * 0.5f - panelH;
+        /* A page longer than that panel (Graphics with World Visibility and
+         * Dithering both showing) rises instead of running off the bottom. */
+        if (panelB < 0.0f)
+            panelB = 0.0f;
     }
 
     /* User drag offset, clamped so a good part of the panel always stays on
@@ -2050,20 +2317,26 @@ void Pc_QuickOptions_Draw(void)
     /* Controls footer, on two lines: as one it had to shrink to fit the panel
      * and came out too small to read. Both lines share one size, scaled down
      * once only if the wider of them still overflows. */
+    if (s_texHint && s_hintResetMode != Pc_ResetSettings_InputMode())
+    {
+        qo_retire(s_texHint);  s_texHint  = 0;
+        qo_retire(s_texHint2); s_texHint2 = 0;
+    }
     if (!s_texHint)
     {
-        char  hint[384], hint2[384];
+        char  hint[384], hint2[384], key[64];
         float avail = panelW - 2.0f * pad;
         int   hpx   = (int)(hintH * 0.30f);
         int   widest;
 
         if (hpx < 7) hpx = 7;
+        BindInput_KeyLabel(g_PcConfig.keyQuickOptions[0] ? g_PcConfig.keyQuickOptions : "F10", key, sizeof(key));
         snprintf(hint, sizeof(hint), "%s    %s    %s", Pc_LangQuick("Up/Down select"),
                  Pc_LangQuick("Left/Right adjust"), Pc_LangQuick("Q/E or PgUp/PgDn page"));
-        snprintf(hint2, sizeof(hint2), "%s    %s    %s", Pc_LangQuick("Drag the title to move"),
-                 Pc_LangQuickFill("{key} or Esc close", "{key}",
-                                  g_PcConfig.keyQuickOptions[0] ? g_PcConfig.keyQuickOptions : "F10"),
-                 Pc_LangQuick("* needs restart"));
+        s_hintResetMode = Pc_ResetSettings_InputMode();
+        snprintf(hint2, sizeof(hint2), "%s    %s    %s    %s", Pc_LangQuick("Drag the title to move"),
+                 Pc_LangQuickFill("{key} or Esc close", "{key}", key),
+                 Pc_LangQuick(Pc_ResetSettings_Hint()), Pc_LangQuick("* needs restart"));
         s_texHint  = qo_bake(hint,  (float)hpx, &s_hintW,  &s_hintH);
         s_texHint2 = qo_bake(hint2, (float)hpx, &s_hint2W, &s_hint2H);
         widest = (s_hintW > s_hint2W) ? s_hintW : s_hint2W;
@@ -2086,6 +2359,7 @@ void Pc_QuickOptions_Draw(void)
     s_geoListT = listT; s_geoRowPitch = rowPitch; s_geoRowH = rowH;
     s_geoPanelL = panelL; s_geoPanelR = panelR; s_geoRows = nRows;
     s_geoTitleT = panelT; s_geoTitleB = panelT - titleH;
+    s_geoPanelB = panelB;
 
     qo_build_white();
 
@@ -2141,7 +2415,7 @@ void Pc_QuickOptions_Draw(void)
         float rowTop = listT - (float)i * rowPitch;
         float rowMid = rowTop - rowH * 0.5f;
         float tH, tY;
-        char  txt[64];
+        char  txt[160]; /* Arabic labels run past 64 bytes; a cut there splits a UTF-8 letter */
 
         if (i == s_sel)
             qo_quad(s_texWhite, NX(panelL + 4.0f), NY(rowTop), NX(panelR - 4.0f), NY(rowTop - rowH),
@@ -2164,14 +2438,15 @@ void Pc_QuickOptions_Draw(void)
             }
             if (s_texLabel[i])
             {
+                float lx = rtl ? panelR - pad - (float)s_labelW[i] : panelL + pad;
                 tH = (float)s_labelH[i]; tY = rowMid + tH * 0.5f;
-                qo_quad(s_texLabel[i], NX(panelL + pad), NY(tY), NX(panelL + pad + s_labelW[i]), NY(tY - tH),
+                qo_quad(s_texLabel[i], NX(lx), NY(tY), NX(lx + s_labelW[i]), NY(tY - tH),
                         0.92f, 0.92f, 0.95f, dim);
             }
             if (s_texValue[i])
             {
                 float vg = (i == s_sel) ? 1.0f : 0.85f;
-                float vr = panelR - pad - (float)s_valueW[i];
+                float vr = rtl ? panelL + pad : panelR - pad - (float)s_valueW[i];
                 tH = (float)s_valueH[i]; tY = rowMid + tH * 0.5f;
                 qo_quad(s_texValue[i], NX(vr), NY(tY), NX(vr + s_valueW[i]), NY(tY - tH),
                         vg, vg * 0.85f, vg * 0.45f, dim);
@@ -2181,12 +2456,21 @@ void Pc_QuickOptions_Draw(void)
         {
             /* [R] Previous  /  Next [L]    (previous page  /  next page),
              * centred as one line, each piece on the row's middle. */
-            const int order[] = { s_navPadIcons ? QO_NAV_PAD_L : QO_NAV_ICON_R, QO_NAV_PREV, QO_NAV_SLASH,
-                                  QO_NAV_NEXT, s_navPadIcons ? QO_NAV_PAD_R : QO_NAV_ICON_L, QO_NAV_DEST };
-            const float gap[] = { 0.30f, 0.45f, 0.45f, 0.30f, 0.90f, 0.0f };
+            const int ltrOrder[] = { s_navPadIcons ? QO_NAV_PAD_L : QO_NAV_ICON_R, QO_NAV_PREV, QO_NAV_SLASH,
+                                     QO_NAV_NEXT, s_navPadIcons ? QO_NAV_PAD_R : QO_NAV_ICON_L, QO_NAV_DEST };
+            const float ltrGap[] = { 0.30f, 0.45f, 0.45f, 0.30f, 0.90f, 0.0f };
+            int   order[6];
+            float gap[6];
             float total = 0.0f, x;
             int   k;
 
+            /* RTL reads the same row from the right edge, so the pieces go in
+             * reverse with each gap still between the same two pieces. */
+            for (k = 0; k < 6; k++)
+            {
+                order[k] = rtl ? ltrOrder[5 - k] : ltrOrder[k];
+                gap[k]   = rtl ? (k < 5 ? ltrGap[4 - k] : 0.0f) : ltrGap[k];
+            }
             for (k = 0; k < 6; k++)
                 total += (float)s_navW[order[k]] + gap[k] * (float)s_navPx;
             x = panelL + (panelW - total) * 0.5f;
@@ -2233,6 +2517,46 @@ void Pc_QuickOptions_Draw(void)
         qo_quad(s_texHint2, NX(hx), NY(hy), NX(hx + s_hint2W), NY(hy - s_hint2H), 0.7f, 0.7f, 0.75f, dim);
     }
 
+    s_resetBtn[2] = 0.0f;
+    if (Pc_ResetSettings_InputMode() == PC_INPUT_TOUCH)
+    {
+        /* In the title band's right end: a tap there is never a drag, since a
+         * tap opens the dialog before the drag code runs. */
+        float r  = titleH * 0.36f;
+        float cx = panelR - titleH * 0.6f, cy = panelT - titleH * 0.5f;
+        int   d  = (int)(r * 2.0f);
+
+        if (d < 8) d = 8;
+        if (s_texResetRing && s_resetRingW != d)
+        {
+            qo_retire(s_texResetRing); s_texResetRing = 0;
+            qo_retire(s_texResetR);    s_texResetR    = 0;
+        }
+        if (!s_texResetRing)
+        {
+            enum { RING_SRC = 64 };
+            static unsigned char ring[RING_SRC * RING_SRC];
+            int x, y;
+
+            for (y = 0; y < RING_SRC; y++)
+                for (x = 0; x < RING_SRC; x++)
+                {
+                    float fx = (float)x + 0.5f - RING_SRC * 0.5f, fy = (float)y + 0.5f - RING_SRC * 0.5f;
+                    float dist = sqrtf(fx * fx + fy * fy);
+                    ring[y * RING_SRC + x] = (dist <= RING_SRC * 0.5f - 1.0f && dist >= RING_SRC * 0.5f - 6.0f) ? 255
+                                           : (dist < RING_SRC * 0.5f - 6.0f ? 70 : 0);
+                }
+            s_texResetRing = qo_bake_icon(ring, RING_SRC, d, &s_resetRingW, &s_resetRingH);
+            s_texResetR    = qo_bake("R", r * 1.1f, &s_resetRW, &s_resetRH);
+        }
+        qo_quad(s_texResetRing, NX(cx - r), NY(cy + r), NX(cx + r), NY(cy - r), 0.92f, 0.92f, 0.95f, dim);
+        qo_quad(s_texResetR, NX(cx - s_resetRW * 0.5f), NY(cy + s_resetRH * 0.5f),
+                NX(cx + s_resetRW * 0.5f), NY(cy - s_resetRH * 0.5f), 0.92f, 0.92f, 0.95f, dim);
+        s_resetBtn[0] = cx;
+        s_resetBtn[1] = cy;
+        s_resetBtn[2] = r;
+    }
+
     /* Dropdown list over the value column of its row, on top of the rows. */
     s_ddShown = 0;
     if (s_ddRow >= 0 && s_ddRow < nRows && qo_row_is_list(&rows[s_ddRow]))
@@ -2240,8 +2564,19 @@ void Pc_QuickOptions_Draw(void)
         const QoRowDef* r  = &rows[s_ddRow];
         int   n   = Pc_Cheats_ListCount(r->cpage, r->extra);
         int   vis = (n < QO_DD_VISIBLE) ? n : QO_DD_VISIBLE;
-        float ddL = panelL + panelW * 0.5f;
-        float ddR = panelR - 4.0f;
+        const int key = (r->cpage << 8) | (r->extra & 0xFF);
+
+        if (key != s_ddTexKey)
+        {
+            int i;
+            for (i = 0; i < QO_DD_MAX; i++)
+            {
+                qo_retire(s_ddTex[i]); s_ddTex[i] = 0;
+            }
+            s_ddTexKey = key;
+        }
+        float ddL = rtl ? panelL + 4.0f : panelL + panelW * 0.5f;
+        float ddR = rtl ? panelL + panelW * 0.5f : panelR - 4.0f;
         float ddTop = listT - (float)(s_ddRow + 1) * rowPitch + rowPitch * 0.08f;
         float ddH = rowH;
         int   k;
@@ -2266,27 +2601,13 @@ void Pc_QuickOptions_Draw(void)
             if (s_ddTex[e])
             {
                 float ty = et - (ddH - (float)s_ddH[e]) * 0.5f;
-                qo_quad(s_ddTex[e], NX(ddL + 10.0f), NY(ty), NX(ddL + 10.0f + s_ddW[e]), NY(ty - s_ddH[e]),
+                float tx = rtl ? ddR - 10.0f - (float)s_ddW[e] : ddL + 10.0f;
+                qo_quad(s_ddTex[e], NX(tx), NY(ty), NX(tx + s_ddW[e]), NY(ty - s_ddH[e]),
                         e == s_ddSel ? 1.0f : 0.85f, 0.9f, 0.9f, dim);
             }
         }
         s_ddL = ddL; s_ddR = ddR; s_ddTop = ddTop; s_ddRowH = ddH;
         s_ddShown = 1;
-    }
-
-    /* Mouse cursor last, so it rides above the panel (the PSX-drawn one is
-     * composited under every overlay). Nearest keeps the sprite's pixel look. */
-    if (!s_texCursor)
-    {
-        unsigned char rgba[32 * 32 * 4];
-        if (Pc_MouseCursor_SpriteRgba(rgba))
-            s_texCursor = qo_upload_rgba(rgba, 32, 32, 1);
-    }
-    if (s_texCursor)
-    {
-        float cx, cy, cw, ch;
-        if (Pc_MouseCursor_GlRect(vpW, vpH, &cx, &cy, &cw, &ch))
-            qo_quad(s_texCursor, NX(cx), NY(cy), NX(cx + cw), NY(cy - ch), 1.0f, 1.0f, 1.0f, 1.0f);
     }
 
 #undef NX

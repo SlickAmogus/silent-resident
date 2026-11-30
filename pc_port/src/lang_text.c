@@ -18,6 +18,7 @@
 #include "font_region.h"      /* g_FontLayout, Font_SetGlyphWidths (fan-patch kerning) */
 #include "lang_pack.h"        /* PC-side language packs (gamedata/lang) */
 #include "lang_ru.h"          /* Russian fan-patch detection + menu text */
+#include "lang_ar.h"          /* Arabic fan-patch detection, RTL drawing, disc UI text */
 #include "pc_kanji.h"         /* Pc_KanjiSetChinese (NTSC-J glyph set) */
 #include "lang_jpn.h"         /* NTSC-J menu text from the disc overlays */
 #include "main/fsqueue.h"     /* Fs_QueueStartReadTim, FS_BUFFER_1 */
@@ -35,7 +36,6 @@ extern const char* PcPort_GetGameDiscPath(void);
 #define ITEM_TEXT_BASE  0x800C8B68u
 #define ITEM_TEXT_COUNT 195
 #define EUR_OVL_BASE    0x800CB370u
-#define JPN_OVL_BASE    0x800CBBD0u /* JAP Rev 1/2 map-overlay link base (probe-verified) */
 #define USA_OVL_BASE    0x800C9578u /* US map-overlay link base (configs/USA/maps vram) */
 
 /* Fan-translation (modified USA disc) support. Patches like the Spanish
@@ -147,6 +147,11 @@ static int PackOfferedHere(int packIdx)
     const char* code = Pc_LangPackListCode(packIdx);
     int         font = Pc_LangPackListFont(packIdx);
     int         i;
+
+    /* The compiled US script is on every disc already (slot 0 off PAL, id
+     * LANG_EN_US on it), so a pack of it would only be a second US English. */
+    if (strcmp(code, "en") == 0 || strcmp(code, "en_us") == 0)
+        return 0;
 
     if (g_GameRegion == Region_EUR)
     {
@@ -1031,14 +1036,31 @@ static void LangInitBody(void)
 
     /* Re-entrant: the title-screen options menu re-runs this on a language
      * switch. Dropping the pool makes Pc_LangItemName/Desc fall back to the
-     * compiled US strings until (unless) a new table loads below. */
+     * compiled US strings until (unless) a new table loads below -- but only
+     * with the pointers and the ready flag cleared too: US English on a PAL
+     * disc installs nothing, so it drew the freed pool (or a Japanese pack's
+     * tables) left over from the language before it. */
     free(s_ItemPool);
-    s_ItemPool = NULL;
+    s_ItemPool      = NULL;
+    s_ItemTextReady = 0;
+    memset(s_ItemNames, 0, sizeof(s_ItemNames));
+    memset(s_ItemDescs, 0, sizeof(s_ItemDescs));
 
     /* Clean slate for the layout logic below: a previous run's fan-patch
      * override or Polish layout must not survive into this one (see
      * Font_ResetLayout for the switch-away-and-back fold-up it caused). */
     Font_ResetLayout();
+
+    /* An Arabic disc is its own language: both patches overwrite the ENGLISH
+     * script (US text on the USA disc, the English VIN set and ITEM_ENG on PAL)
+     * and repaint every Latin cell, so any other id would install German or a
+     * pack over it and draw that through Arabic glyphs. Decided before the
+     * saved code resolves below, because on PAL that resolution redirects the
+     * file table to the chosen language's VIN set. Session only, like the
+     * Russian rule further down: the saved choice survives for the next disc. */
+    Pc_ArInit();
+    if (Pc_ArActive())
+        g_PcConfig.language = 0;
 
     /* First run: turn the saved code into this disc's id. The parser could not
      * -- it runs before the region is known and before the pack registry can
@@ -1052,6 +1074,14 @@ static void LangInitBody(void)
             resolved = 1;
             if (g_PcConfig.languageCode[0] != '\0')
                 g_PcConfig.language = Pc_LangIdFromCode(g_PcConfig.languageCode);
+
+            /* The file table was redirected at boot while the id was still 0,
+             * so a PAL disc set to a disc language kept the English map
+             * overlays and death hints -- the items alone came out translated.
+             * No-op off PAL. */
+            if (Pc_ArActive())
+                g_PcConfig.language = 0;
+            Fs_ApplyLanguageRedirects();
 
             /* An NTSC-J disc picks its three own languages by jpLanguage, not
              * by this id -- id 0 is Japanese, Chinese and English alike. The
@@ -1500,7 +1530,8 @@ const char* Pc_LangSlotName(int slot)
     /* Names in the retail PAL option-menu order (= config language index).
      * Index LANG_PACK_FIRST and up are PC-side packs, labelled by the pack's
      * own `!menu` field (e.g. "POLISH"). */
-    /* The two Englishes are distinct releases, so neither is just "English". */
+    /* Both Englishes are always named by release. A plain "English" for the
+     * disc's own read as a third English beside the two qualified ones. */
     static const char* const s_PalNames[LANG_PACK_FIRST] = {
         "PAL_English", "German", "French", "Spanish", "Italian", "US_English"
     };
@@ -1512,8 +1543,8 @@ const char* Pc_LangSlotName(int slot)
 
         if (SlotIsJp(lang))
         {
-            /* The disc's own three. Its "English" is the compiled US script,
-             * so it is named as such -- PAL English is a pack on this disc. */
+            /* The disc's own three. Its English is the compiled US script --
+             * PAL English is a pack on this disc. */
             static const char* const s_JpNames[JP_LANG_COUNT] = {
                 "Japanese", "Chinese", "US_English"
             };
@@ -1525,47 +1556,47 @@ const char* Pc_LangSlotName(int slot)
         if (lang >= LANG_PACK_FIRST)
             return Pc_LangPackListName(lang - LANG_PACK_FIRST);
 
-        /* Slot 0 is whichever English the mounted disc itself carries, and the
-         * other one shares the row with it, so it has to say which. */
+        /* Slot 0 off a PAL disc is the compiled US script. */
         if (lang == 0 && g_GameRegion != Region_EUR)
-            return s_PalNames[LANG_EN_US];
-
+            return "US_English";
         return s_PalNames[(lang >= 0 && lang < LANG_PACK_FIRST) ? lang : 0];
     }
 }
 
 /* Left edge for the value name, nudged per word length the way the retail
  * On/Off values are (the row draws right-aligned-ish against fixed arrows). */
+/* The row's arrows, in screen x, before options.c spreads them: the left one's
+ * inner tip and the right one's (FRONT_ARROWS, Auto Load row, +160 centre). */
+#define LANG_ROW_ARROW_L    208
+#define LANG_ROW_ARROW_R    248
+#define LANG_ROW_PAD        6   /* clear space between a name and either arrow */
+#define LANG_ROW_SPREAD_MIN 26  /* what the row always had: room for retail's names */
+#define LANG_ROW_SPREAD_MAX 50  /* left arrow stays clear of the row's own label */
+
+static int SlotNameWidth(int slot)
+{
+    /* Drawn translated ("English" reads "Englisch" under German), so measured so. */
+    return Pc_LangMenuTextWidth(Pc_LangMenuText(Pc_LangSlotName(slot)));
+}
+
+/* How far options.c moves each arrow outward for this name: the old fixed
+ * spread, or enough to clear a longer one ("PAL English" is 105px, the row
+ * between the arrows was 92), never so far the left arrow meets the label. */
+int Pc_LangSlotArrowSpread(int slot)
+{
+    int need = (SlotNameWidth(slot) + 2 * LANG_ROW_PAD - (LANG_ROW_ARROW_R - LANG_ROW_ARROW_L) + 1) / 2;
+
+    if (need < LANG_ROW_SPREAD_MIN)
+        need = LANG_ROW_SPREAD_MIN;
+    return (need > LANG_ROW_SPREAD_MAX) ? LANG_ROW_SPREAD_MAX : need;
+}
+
+/* Centred between the arrows. Retail placed its five by hand (198/204), which
+ * only worked because they were all about one width; a pack can be called
+ * anything, and centring is what retail's placement approximated anyway. */
 int Pc_LangSlotNameX(int slot)
 {
-    /* Retail's five names are short enough that a fixed left edge was fine --
-     * the longest, "English", ran to x=262. Descriptive names are not: "NTSC-U
-     * English" is 138px and would have run to 336 on a 320-wide screen, and an
-     * installed pack can be called anything. So anything that would not fit is
-     * right-aligned to where the longest retail name ended instead, which
-     * leaves the short ones exactly where they have always been drawn. */
-    static const unsigned char s_PalX[LANG_PACK_FIRST] = { 198, 204, 204, 198, 198, 198 };
-
-    const int   rightEdge = 264;
-    const int   leftFloor = 130; /* keeps clear of the row's own label */
-    const char* name;
-    int         x;
-    int         width;
-
-    {
-        int lang = SlotLang(slot);
-
-        x = SlotIsJp(lang)
-                ? ((SlotJpLang(lang) == 0) ? 192 : 198)
-                : ((lang > 0 && lang < LANG_PACK_FIRST) ? (int)s_PalX[lang] : 200);
-    }
-
-    name  = Pc_LangSlotName(slot);
-    width = Pc_LangMenuTextWidth(name);
-    if (x + width > rightEdge)
-        x = rightEdge - width;
-
-    return (x < leftFloor) ? leftFloor : x;
+    return (LANG_ROW_ARROW_L + LANG_ROW_ARROW_R) / 2 - SlotNameWidth(slot) / 2;
 }
 
 /* The options menu shows the Language row only on EUR discs and only when
@@ -1578,18 +1609,21 @@ int Pc_LangMenuRowActive(void)
      * disc patch carries). Not on a Russian patch though — its font has no
      * Latin letters, so every other language on the row is unreadable and the
      * menus are already Russian; the slot goes back to retail's Auto Load. */
-    if (Pc_RuActive())
+    if (Pc_RuActive() || Pc_ArActive())
     {
         return 0;
     }
 
-    /* NTSC-J keeps the row in-game as well. The title-screen restriction exists
-     * because a PAL switch rebinds the file table and reloads item text, which
-     * would strand whatever the current map already extracted; the NTSC-J
-     * switch only picks a glyph set, so it is safe at any time. Nothing is lost
-     * by taking the slot: Auto Load is read once, at the Konami logo
-     * (b_konami.c), so its row does nothing in-game anyway and is still
-     * reachable from the title screen where it takes effect. */
+    /* Title screen only, on every disc. A switch rebinds the file table and
+     * reloads item and pack text under a map that already extracted its own,
+     * and switching back and forth in-game (PAL English <-> Polish) crashed or
+     * left text broken. NTSC-J was exempt because its switch only picks a
+     * glyph set, but packs install there too now, so it follows the same rule.
+     * Auto Load, the slot this row takes, is read once at the Konami logo, so
+     * nothing is lost in-game by giving the slot back. */
+    if (g_GameWork.gameStatePrev != GameState_MainMenu)
+        return 0;
+
     if (g_GameRegion == Region_JPN)
         return 1;
 
@@ -1601,10 +1635,7 @@ int Pc_LangMenuRowActive(void)
     if (!g_PcConfig.crossRegionLanguages && g_GameRegion != Region_EUR)
         return 0; /* retail behaviour: this row is Auto Load off a PAL disc */
 
-    /* In-game too off a PAL disc (see SlotsOfferPacks). Auto Load, which the
-     * row replaces, is read once at the Konami logo and does nothing here. */
-    return SlotsCount() > 1 &&
-           (g_GameWork.gameStatePrev == GameState_MainMenu || g_GameRegion != Region_EUR);
+    return SlotsCount() > 1;
 }
 
 const char* Pc_LangItemName(int itemIdx)
@@ -2131,7 +2162,7 @@ void Pc_LangPatchMapMessages(int mapIdx, void* ovl, unsigned int ovlSize)
 
     /* Each disc links its overlays at its own base. A rebuilt USA disc moves
      * even that, so it is detected rather than assumed. */
-    base     = (g_GameRegion == Region_JPN) ? JPN_OVL_BASE
+    base     = (g_GameRegion == Region_JPN) ? PcPort_GetJpnOverlayLinkBase()
              : (g_GameRegion == Region_EUR) ? EUR_OVL_BASE
                                             : Pc_UsaOverlayLinkBase(ovl, mapIdx);
     tablePsx = *(const unsigned int*)(bytes + 0x34);
@@ -2391,7 +2422,11 @@ void Pc_LangPatchMapMessages(int mapIdx, void* ovl, unsigned int ovlSize)
  * own order and the mod on top wins a conflict. Mods that touch different lines
  * simply all apply. */
 
-#define TEXT_OVR_MAX       512
+/* Every text mod shares this table. 512 was two thirds of one mod: the game has
+ * 693 voiced lines with words on them, and No Subtitles lists each. Reading
+ * stopped at the limit without a word, so the scenes late in the file kept
+ * their subtitles. */
+#define TEXT_OVR_MAX       2048
 #define TEXT_OVR_FILES_MAX 64
 
 typedef struct {
@@ -2569,6 +2604,15 @@ static void TextOverridesLoad(void)
     }
 
     SH_LOG("[MODTEXT] loaded %d text override(s) from %d file(s)", s_TextOvrCount, files);
+    if (s_TextOvrCount >= TEXT_OVR_MAX)
+        SH_LOG("[MODTEXT] the table is full at %d: any override after that was not read", TEXT_OVR_MAX);
+}
+
+/* The files are read again at the next map load. The strings of the old table
+ * are left allocated: the map in memory may still point at them until then. */
+void Pc_TextOverridesReload(void)
+{
+    s_TextOvrCount = -1;
 }
 
 /* Keep orig's leading ~J..(..) timing prefix (+ following whitespace), then the

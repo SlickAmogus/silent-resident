@@ -288,7 +288,7 @@ if(MINGW)
 endif()
 
 # Shipped runtime assets: pc_port/assets/ mirrors the game folder layout
-# (assets/gamedata/decal.png -> <build>/gamedata/decal.png), so a fresh build
+# (assets/gamedata/image/decal.png -> <build>/gamedata/image/decal.png), so a fresh build
 # folder runs with them. release-nightly.ps1 and the CI stage steps package the
 # same directory — add new custom assets there, never to the build folder.
 add_custom_command(TARGET SilentHillPC POST_BUILD
@@ -313,15 +313,34 @@ add_custom_command(TARGET SilentHillPC POST_BUILD
 # and ANGLE's Vulkan backend needs companions that are not DLLs at all
 # (vk_swiftshader_icd.json). Copying the directory keeps the deployed set equal
 # to the source set without a reconfigure.
-if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/angle")
+# macOS: the same directory holds libEGL.dylib + libGLESv2.dylib for the
+# renderer=metal backend (ANGLE's Metal device). make_app.sh moves them into
+# Contents/Frameworks when packaging the app.
+if((WIN32 OR APPLE) AND EXISTS "${CMAKE_SOURCE_DIR}/angle")
     add_custom_command(TARGET SilentHillPC POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_SOURCE_DIR}/angle" "$<TARGET_FILE_DIR:SilentHillPC>"
-        COMMENT "Copying ANGLE runtime (D3D11/Vulkan backends)"
+        COMMENT "Copying ANGLE runtime (translated render backends)"
     )
-    message(STATUS "ANGLE runtime found - D3D11/Vulkan render backends will be available")
+    message(STATUS "ANGLE runtime found - translated render backends (D3D11/Vulkan/Metal) will be available")
 else()
     message(STATUS "No pc_port/angle/ - only the native OpenGL backend will be selectable at runtime")
+endif()
+
+# SDL3 under the SDL2 API (pc_port/sdl/README.md): the exe still links SDL2, and
+# sdl2-compat's SDL2.dll beside it forwards every call to SDL3, whose libusb
+# build carries the Switch 2 controller driver. Copied file by file so the
+# README and licences stay out of the build folder.
+option(SH_SDL3_RUNTIME "Run on SDL3 through sdl2-compat (pc_port/sdl/)" ON)
+if(WIN32 AND SH_SDL3_RUNTIME AND EXISTS "${CMAKE_SOURCE_DIR}/sdl/SDL3.dll")
+    add_custom_command(TARGET SilentHillPC POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/sdl/SDL2.dll"
+                "${CMAKE_SOURCE_DIR}/sdl/SDL3.dll"
+                "${CMAKE_SOURCE_DIR}/sdl/libusb-1.0.dll"
+                "$<TARGET_FILE_DIR:SilentHillPC>"
+        COMMENT "Copying SDL3 runtime (sdl2-compat + SDL3 + libusb)"
+    )
 endif()
 
 # Game-specific defines (only on our target, NOT PsyCross)
@@ -352,6 +371,7 @@ set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/xa_player.c" APPEND PROPERTY
         "XaPlayer_SetMasterVolume=PcLegacyXa_SetMasterVolume"
         "XaPlayer_PlayFile=PcLegacyXa_PlayFile"
         "XaPlayer_StopFile=PcLegacyXa_StopFile"
+        "XaPlayer_FileAudible=PcLegacyXa_FileAudible"
 )
 if(SH_DEBUG)
     target_compile_definitions(SilentHillPC PRIVATE SH_DEBUG=1)
@@ -402,7 +422,15 @@ endif()
 # libjpeg (for FMV playback - MJPG decoding)
 # =============================================================================
 find_package(PkgConfig QUIET)
-find_library(JPEG_LIBRARY NAMES jpeg turbojpeg)
+# Linux takes the static archive when there is one: the shared library's name
+# and symbol versions differ between distributions (Debian and Ubuntu ship
+# libjpeg.so.8 with LIBJPEG_8.0, Fedora libjpeg.so.62 with LIBJPEG_6.2), so a
+# binary linked against one would not start on the other.
+if(UNIX AND NOT APPLE)
+    find_library(JPEG_LIBRARY NAMES libjpeg.a jpeg turbojpeg)
+else()
+    find_library(JPEG_LIBRARY NAMES jpeg turbojpeg)
+endif()
 find_path(JPEG_INCLUDE_DIR jpeglib.h)
 
 # =============================================================================
@@ -810,6 +838,33 @@ install(TARGETS SilentHillPC RUNTIME DESTINATION bin)
 if(BUILD_TESTING)
     enable_testing()
 
+    # Link the real player initialization, discarding unrelated gameplay code
+    # so this regression runs without SDL, a renderer, a disc, or a save file.
+    # Section garbage collection here uses the ELF linker interface.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(pc_player_info_init_test
+            tests/pc_player_info_init_test.c
+            "${DECOMP_DIR}/src/bodyprog/player_control.c")
+        target_include_directories(pc_player_info_init_test PRIVATE
+            $<TARGET_PROPERTY:SilentHillPC,INCLUDE_DIRECTORIES>)
+        target_compile_definitions(pc_player_info_init_test PRIVATE
+            $<TARGET_PROPERTY:SilentHillPC,COMPILE_DEFINITIONS>)
+        target_compile_options(pc_player_info_init_test PRIVATE
+            $<TARGET_PROPERTY:SilentHillPC,COMPILE_OPTIONS>
+            -ffunction-sections -fdata-sections)
+        target_link_options(pc_player_info_init_test PRIVATE -Wl,--gc-sections)
+        target_link_libraries(pc_player_info_init_test PRIVATE m)
+        add_test(NAME pc_player_info_init_test COMMAND pc_player_info_init_test)
+    endif()
+
+    # PSY-Q math used by the flashlight flare's relative-angle calculation.
+    add_executable(pc_gte_math_test
+        tests/pc_gte_math_test.c
+        src/pc_gte_math.c)
+    target_include_directories(pc_gte_math_test PRIVATE
+        "${PSYCROSS_DIR}/include/psx" "${PSYCROSS_DIR}/include")
+    add_test(NAME pc_gte_math_test COMMAND pc_gte_math_test)
+
     # Oversized loose ITEM TMD capacity lift (pc_big_tmd.c). Links the real
     # module against the real file table so path building, slot arithmetic and
     # the accept/reject verdicts are exercised exactly as the game does them.
@@ -828,4 +883,40 @@ if(BUILD_TESTING)
         "${DECOMP_DIR}/include" "${DECOMP_DIR}/include/decomp"
         "${PSYCROSS_DIR}/include/psx" "${PSYCROSS_DIR}/include")
     add_test(NAME pc_big_tmd_test COMMAND pc_big_tmd_test)
+
+    # Renderer-free native menu core (scroll, text fitting, row page).
+    add_executable(pc_native_menu_test
+        tests/pc_native_menu_test.c
+        src/pc_native_menu.c)
+    target_include_directories(pc_native_menu_test PRIVATE include)
+    add_test(NAME pc_native_menu_test COMMAND pc_native_menu_test)
+
+    # Pause menu model (rows, disabled SAVE/LOAD, exit confirm).
+    add_executable(pc_pause_menu_test
+        tests/pc_pause_menu_test.c
+        src/pc_pause_menu_core.c
+        src/pc_native_menu.c)
+    target_include_directories(pc_pause_menu_test PRIVATE include)
+    add_test(NAME pc_pause_menu_test COMMAND pc_pause_menu_test)
+
+    # Achievements screen model (list order, refresh, badge slot cache).
+    add_executable(pc_ach_model_test
+        tests/pc_ach_model_test.c
+        src/pc_ach_model.c)
+    target_include_directories(pc_ach_model_test PRIVATE include)
+    add_test(NAME pc_ach_model_test COMMAND pc_ach_model_test)
+
+    # Bind table logic (rows, usable cells, duplicates, set, toast text).
+    add_executable(pc_bind_core_test
+        tests/pc_bind_core_test.c
+        src/pc_bind_core.c)
+    target_include_directories(pc_bind_core_test PRIVATE include)
+    add_test(NAME pc_bind_core_test COMMAND pc_bind_core_test)
+
+    # Input glyphs (bind mapping, set labels, Auto detection, atlas cells).
+    add_executable(pc_input_glyphs_test
+        tests/pc_input_glyphs_test.c
+        src/pc_input_glyphs.c)
+    target_include_directories(pc_input_glyphs_test PRIVATE include)
+    add_test(NAME pc_input_glyphs_test COMMAND pc_input_glyphs_test)
 endif()

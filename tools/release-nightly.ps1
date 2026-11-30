@@ -48,8 +48,8 @@
 # Linux + macOS builds are included BY DEFAULT and are VERIFIED BEFORE anything
 # is published: the release is NOT created until the build-linux.yml /
 # build-macos.yml CI runs for THIS EXACT commit have finished successfully on the
-# source repo. Their artifacts are attached as standalone zips, kept OUT of
-# version.json so the Windows launcher ignores them. Pass -SkipCrossPlatform for
+# source repo. Their artifacts are attached as standalone zips (plus the macOS
+# app as a .dmg), kept OUT of version.json so the Windows launcher ignores them. Pass -SkipCrossPlatform for
 # a deliberate Windows-only release.
 #
 # Cross-platform gate (runs BEFORE the release is created -- so a not-ready build
@@ -76,6 +76,7 @@
 [CmdletBinding()]
 param(
     [string]$BuildDir   = "$PSScriptRoot\..\pc_port\build",
+    [string]$MingwBin   = "C:\msys64\mingw64\bin",
     [string]$Repo       = "SlickAmogus/silent-hill-pc-nightly",
     [ValidateSet("", "zip", "loose")]
     [string]$Mode       = "",
@@ -127,7 +128,7 @@ function Get-Sha256([string]$path) {
 }
 
 # Shipped runtime assets: pc_port/assets/ mirrors the game folder layout
-# (assets/gamedata/decal.png ships as gamedata/decal.png). Both modes package
+# (assets/gamedata/image/decal.png ships as gamedata/image/decal.png). Both modes package
 # from THIS directory — never glob the build folder's gamedata/, which holds
 # the user's disc images and saves. RelPath is the runtime-relative POSIX path
 # used in the zip, the manifest, and the loose-mode asset name.
@@ -141,6 +142,51 @@ function Get-ShippedAssets {
             Source  = $_.FullName
         }
     })
+}
+
+# Runtime DLLs beside the exe, chosen the way the CI stage step chooses them:
+# whatever the exe and the map DLLs import, recursively, taken from the MinGW
+# prefix that built them. Never a *.dll glob of the build folder -- that is a
+# working folder, and it also holds DLLs that must NOT ship: user-supplied GPL
+# ffmpeg (avcodec-*, loaded at runtime, not redistributable) and the launcher's
+# extracted UnRAR.dll. ANGLE is loaded at runtime too, so no import walk finds
+# it; it ships from its own source folder, pc_port/angle/, json companions
+# included (its Vulkan backend needs vk_swiftshader_icd.json), when present.
+$angleDir = Join-Path $PSScriptRoot "..\pc_port\angle"
+$sdlDir   = Join-Path $PSScriptRoot "..\pc_port\sdl"
+function Get-ShippedRuntimeFiles {
+    $objdump = Join-Path $MingwBin "objdump.exe"
+    if (-not (Test-Path $objdump)) { throw "objdump not found at $objdump (pass -MingwBin)." }
+
+    $out   = [ordered]@{}
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($exe)
+    Get-ChildItem $maps -Filter "*.dll" | ForEach-Object { $queue.Enqueue($_.FullName) }
+    while ($queue.Count -gt 0) {
+        $pe = $queue.Dequeue()
+        foreach ($line in (& $objdump -p $pe)) {
+            if ($line -notmatch '^\s*DLL Name:\s*(\S+)') { continue }
+            $name = $Matches[1]
+            $src  = Join-Path $MingwBin $name
+            if ($out.Contains($name.ToLower()) -or -not (Test-Path $src)) { continue }
+            $out[$name.ToLower()] = [pscustomobject]@{ RelPath = $name; Source = $src }
+            $queue.Enqueue($src)
+        }
+    }
+
+    if (Test-Path $angleDir) {
+        Get-ChildItem $angleDir -File | Where-Object { $_.Extension -in '.dll', '.json' } | ForEach-Object {
+            $out[$_.Name.ToLower()] = [pscustomobject]@{ RelPath = $_.Name; Source = $_.FullName }
+        }
+    }
+    # SDL3 through sdl2-compat (pc_port/sdl/README.md). Laid over the import
+    # walk on purpose: its SDL2.dll is the compat shim and must replace MinGW's.
+    if (Test-Path (Join-Path $sdlDir "SDL3.dll")) {
+        Get-ChildItem $sdlDir -File -Filter "*.dll" | ForEach-Object {
+            $out[$_.Name.ToLower()] = [pscustomobject]@{ RelPath = $_.Name; Source = $_.FullName }
+        }
+    }
+    return @($out.Values)
 }
 
 # Find the newest run of $Workflow on $Branch that was triggered by the exact
@@ -256,6 +302,27 @@ function Invoke-CrossPlatformDownload {
     return @(Get-ChildItem -Recurse -File $outDir -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }
 
+# Download every artifact of one platform's run. Returns empty if any is missing,
+# unless -AllowPartial (an older run predating an artifact still yields the rest).
+function Invoke-TargetDownload {
+    param([string]$SourceSlug, [string]$RunId, $Target, [string]$DlRoot, [switch]$AllowPartial)
+    $all = @()
+    foreach ($a in $Target.Artifacts) {
+        $f = @(Invoke-CrossPlatformDownload -SourceSlug $SourceSlug -RunId $RunId -Artifact $a -DlRoot $DlRoot)
+        if ($f.Count -eq 0) {
+            Write-Host "  ! Download of $a (run $RunId) failed." -ForegroundColor Red
+            if (-not $AllowPartial) { return @() }
+            continue
+        }
+        $all += $f
+    }
+    # GitHub turns the spaces in "Silent Hill PC.dmg" into dots; give it the
+    # platform's artifact name instead.
+    return @($all | ForEach-Object {
+        if ($_ -like '*.dmg') { (Rename-Item -LiteralPath $_ -NewName "$($Target.Artifacts[0]).dmg" -PassThru).FullName } else { $_ }
+    })
+}
+
 # Resolve the Linux + macOS builds for THIS commit BEFORE the release is created.
 # Waits for in-progress builds; on failure/missing/not-pushed it STOPS and asks
 # (or aborts unattended). Returns @{ Proceed=$bool; Assets=@(paths); DlRoot=path }.
@@ -272,8 +339,8 @@ function Resolve-CrossPlatformArtifacts {
     $sourceSlug  = $SourceRepoUrl -replace '^https?://github\.com/', '' -replace '/$', ''
     $shortCommit = if ($SourceCommit) { $SourceCommit.Substring(0, [Math]::Min(9, $SourceCommit.Length)) } else { '(none)' }
     $targets = @(
-        @{ Name = 'Linux'; Workflow = 'build-linux.yml'; Artifact = 'SHPC-linux-x64' },
-        @{ Name = 'macOS'; Workflow = 'build-macos.yml'; Artifact = 'SHPC-macos-arm64' }
+        @{ Name = 'Linux'; Workflow = 'build-linux.yml'; Artifacts = @('SHPC-linux-x64') },
+        @{ Name = 'macOS'; Workflow = 'build-macos.yml'; Artifacts = @('SHPC-macos-arm64', 'SHPC-macos-arm64-app') }
     )
 
     # gh run download creates the dir tree; only made when we actually download,
@@ -376,9 +443,8 @@ function Resolve-CrossPlatformArtifacts {
             $assets = @()
             $allDownloaded = $true
             foreach ($e in $status) {
-                $files = @(Invoke-CrossPlatformDownload -SourceSlug $sourceSlug -RunId $e.RunId -Artifact $e.Target.Artifact -DlRoot $dlRoot)
+                $files = @(Invoke-TargetDownload -SourceSlug $sourceSlug -RunId $e.RunId -Target $e.Target -DlRoot $dlRoot)
                 if ($files.Count -eq 0) {
-                    Write-Host "  ! Download of $($e.Target.Artifact) (run $($e.RunId)) failed." -ForegroundColor Red
                     $allDownloaded = $false
                 } else {
                     $files | ForEach-Object { $assets += $_; Write-Host "  + $([IO.Path]::GetFileName($_)) (run $($e.RunId))" -ForegroundColor Gray }
@@ -461,17 +527,16 @@ function Resolve-CrossPlatformArtifacts {
                         Get-NewestSuccessfulRun -SourceSlug $sourceSlug -Workflow $e.Target.Workflow -Branch $CrossPlatformBranch
                     }
                     if (-not $useRun) {
-                        Write-Host "  ! No successful $($e.Target.Workflow) build exists at all -- skipping $($e.Target.Artifact)." -ForegroundColor Red
+                        Write-Host "  ! No successful $($e.Target.Workflow) build exists at all -- skipping $($e.Target.Name)." -ForegroundColor Red
                         continue
                     }
                     $rid = "$($useRun.databaseId)".Trim()
                     $sha = "$($useRun.headSha)".Trim()
                     if ($SourceCommit -and $sha -ne $SourceCommit) {
-                        Write-Host "  Attaching $($e.Target.Artifact) from OLDER commit $($sha.Substring(0, [Math]::Min(9, $sha.Length)))." -ForegroundColor Yellow
+                        Write-Host "  Attaching $($e.Target.Name) from OLDER commit $($sha.Substring(0, [Math]::Min(9, $sha.Length)))." -ForegroundColor Yellow
                     }
-                    $files = @(Invoke-CrossPlatformDownload -SourceSlug $sourceSlug -RunId $rid -Artifact $e.Target.Artifact -DlRoot $dlRoot)
-                    if ($files.Count -eq 0) { Write-Host "  ! Download of $($e.Target.Artifact) failed." -ForegroundColor Red }
-                    else { $files | ForEach-Object { $assets += $_ } }
+                    $files = @(Invoke-TargetDownload -SourceSlug $sourceSlug -RunId $rid -Target $e.Target -DlRoot $dlRoot -AllowPartial)
+                    $files | ForEach-Object { $assets += $_ }
                 }
                 $result.Assets = $assets
                 return $result
@@ -638,15 +703,38 @@ if ($baseManifest -and $baseManifest.PSObject.Properties.Name -contains "git_com
         $baselineIsAncestor = ($LASTEXITCODE -eq 0)
     } catch { $baselineIsAncestor = $false }
 
-    if (-not $baselineIsAncestor) {
-        Write-Host "Warning: previous release commit $($baseManifest.git_commit) is not an ancestor of HEAD" -ForegroundColor Yellow
-        Write-Host "         (branch history was likely rewritten). Skipping the auto commit list to avoid" -ForegroundColor Yellow
-        Write-Host "         dumping the whole history -- add this release's notes to CHANGELOG.md by hand." -ForegroundColor Yellow
+    $rangeArgs = $null
+    if ($baselineIsAncestor) {
+        $rangeArgs = @("$($baseManifest.git_commit)..HEAD")
     } else {
+        # A release cut from a local commit that was then rebased or amended before
+        # it was pushed sits a commit or two off the branch (beta-2026.10.26.1
+        # recorded cdc8187e5, which landed as de4e45cb6, and listed nothing for the
+        # next release). List what HEAD has that the release did not; --cherry-pick
+        # drops the rewritten copies of the release's own commits. A deep split is
+        # a rewritten history, where that would still dump everything: skip it.
+        $offBranch = -1
+        try {
+            $mb = (git merge-base $baseManifest.git_commit HEAD 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $mb) {
+                $offBranch = [int](git rev-list --count "$($mb.Trim())..$($baseManifest.git_commit)" 2>$null)
+            }
+        } catch { $offBranch = -1 }
+        if ($offBranch -ge 1 -and $offBranch -le 20) {
+            Write-Host "Previous release commit $($baseManifest.git_commit) was rewritten after the release ($offBranch commit(s) off the branch)." -ForegroundColor Yellow
+            Write-Host "         Listing the commits the release did not have, matched by patch." -ForegroundColor Yellow
+            $rangeArgs = @("--cherry-pick", "--right-only", "$($baseManifest.git_commit)...HEAD")
+        } else {
+            Write-Host "Warning: previous release commit $($baseManifest.git_commit) is not an ancestor of HEAD" -ForegroundColor Yellow
+            Write-Host "         (branch history was likely rewritten). Skipping the auto commit list to avoid" -ForegroundColor Yellow
+            Write-Host "         dumping the whole history -- add this release's notes to CHANGELOG.md by hand." -ForegroundColor Yellow
+        }
+    }
+    if ($rangeArgs) {
         $prevOutEnc = $null
         try { $prevOutEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
         try {
-            $commitLog = (git log "$($baseManifest.git_commit)..HEAD" --pretty=format:"- %s" --reverse)
+            $commitLog = (git log $rangeArgs --pretty=format:"- %s" --reverse)
         } finally {
             if ($null -ne $prevOutEnc) { try { [Console]::OutputEncoding = $prevOutEnc } catch {} }
         }
@@ -775,9 +863,8 @@ if ($isZip) {
         if (Test-Path $changelogPath) { Copy-Item $changelogPath (Join-Path $stage "CHANGELOG.md") -Force }
         if (Test-Path $cfgTemplate)   { Copy-Item $cfgTemplate   (Join-Path $stage "config.cfg")   -Force }
 
-        # Runtime DLLs next to the exe (MinGW runtime, SDL2, OpenAL, libjpeg).
-        Get-ChildItem $BuildDir -Filter "*.dll" | ForEach-Object {
-            Copy-Item $_.FullName (Join-Path $stage $_.Name) -Force
+        foreach ($r in Get-ShippedRuntimeFiles) {
+            Copy-Item $r.Source (Join-Path $stage $r.RelPath) -Force
         }
 
         # Map overlay DLLs.
@@ -969,8 +1056,10 @@ Get-ChildItem $maps -Filter "*.dll" | ForEach-Object {
     $localFiles[$rel] = Get-Sha256 $_.FullName
 }
 
-Get-ChildItem $BuildDir -Filter "*.dll" | ForEach-Object {
-    $localFiles[$_.Name] = Get-Sha256 $_.FullName
+$runtimeSources = @{}
+foreach ($r in Get-ShippedRuntimeFiles) {
+    $localFiles[$r.RelPath]     = Get-Sha256 $r.Source
+    $runtimeSources[$r.RelPath] = $r.Source
 }
 
 if (Test-Path $changelogPath) {
@@ -983,7 +1072,7 @@ if (Test-Path $launcherExe) {
     Write-Host "Warning: launcher exe not found at $launcherExe - not included in this release." -ForegroundColor Yellow
 }
 
-# Shipped runtime assets (manifest path = runtime-relative, e.g. gamedata/decal.png;
+# Shipped runtime assets (manifest path = runtime-relative, e.g. gamedata/image/decal.png;
 # the launcher creates missing dirs on apply, same as maps/). Sourced from
 # pc_port/assets/, remembered here so the upload stage doesn't look in BuildDir.
 $assetSources = @{}
@@ -1081,6 +1170,7 @@ foreach ($path in $changed) {
            elseif ($path -eq "CHANGELOG.md") { $changelogPath }
            elseif ($path -eq "SilentHillPC_Launcher.exe") { $launcherExe }
            elseif ($assetSources.ContainsKey($path)) { $assetSources[$path] }
+           elseif ($runtimeSources.ContainsKey($path)) { $runtimeSources[$path] }
            else { Join-Path $BuildDir $path }
     $assetName = $path -replace '/', '__'
     $dst = Join-Path $stagingDir $assetName

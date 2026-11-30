@@ -124,6 +124,9 @@ typedef struct {
 
 static HiresEntry g_entries[MAX_HIRES_OVERRIDES];
 static int        g_numEntries = 0;
+/* Bumped on every change to the set or placement of g_entries; invalidates the
+ * (tpage, clut) lookup memo in HiresOverride_LookupByTpageClut. */
+static unsigned   g_hiresEntriesGen = 1;
 static int        g_initialized = 0;
 
 static int upload_rgba(GLuint* tex, const unsigned char* rgba, int w, int h, int nearest);
@@ -194,6 +197,24 @@ static void pack_charge(unsigned* slot, int w, int h)
  * for the native rows, the PsyCross framebuffers and the driver's working set;
  * with LRU eviction in the pump the budget is now a steady-state working-set
  * target rather than a one-way ratchet, so overshooting it is self-correcting. */
+/* Video memory as the driver reports it (NVIDIA only; 0 elsewhere) and what
+ * the texture packs hold, in MB. Any pointer may be NULL. GL thread. */
+void HiresOverride_VramReport(int* totalMb, int* freeMb, int* packMb)
+{
+    GLint total = 0, avail = 0;
+
+    while (glGetError() != GL_NO_ERROR) { }
+    glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &total);
+    glGetIntegerv(0x9049 /* GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX */, &avail);
+    if (glGetError() != GL_NO_ERROR)
+        total = avail = 0;
+    while (glGetError() != GL_NO_ERROR) { }
+
+    if (totalMb != NULL) *totalMb = total / 1024;
+    if (freeMb != NULL)  *freeMb  = avail / 1024;
+    if (packMb != NULL)  *packMb  = (int)(g_packBytesLive >> 20);
+}
+
 void HiresOverride_ClampBudgetToVram(void)
 {
     int dedicatedMb = 0;
@@ -233,16 +254,30 @@ void HiresOverride_ClampBudgetToVram(void)
     }
 
     {
-        int cap = dedicatedMb * 45 / 100;
+        int cap    = dedicatedMb * 45 / 100;
+        int freeMb = 0;
+
+        /* The card's size says nothing about what is left of it. A desktop
+         * with a browser, a wallpaper engine and an overlay open held 3.2 GB
+         * of an 8 GB card before the game started; 45% of the whole card on
+         * top of that, plus the multisampled targets and the shadow map, went
+         * past the end, and a driver out of video memory moves textures to
+         * system memory: frame times of 100 ms and more that came and went
+         * with nothing in the scene to explain them. So the budget is also
+         * held to a share of what is free now, at startup, before this game
+         * has taken anything to speak of. */
+        HiresOverride_VramReport(NULL, &freeMb, NULL);
+        if (freeMb > 0 && cap > freeMb * 55 / 100)
+            cap = freeMb * 55 / 100;
         if (cap < 256) cap = 256;
 
-        SH_DBG("[TEXPACK] GPU reports %d MB VRAM; pack budget ceiling %d MB", dedicatedMb, cap);
+        SH_DBG("[TEXPACK] GPU reports %d MB VRAM, %d MB free; pack budget ceiling %d MB", dedicatedMb, freeMb, cap);
 
         if (g_PcConfig.texpackBudgetUserSet)
         {
             if (g_PcConfig.texpackBudgetMb > cap)
             {
-                SH_DBG("[TEXPACK] GL texture budget capped %d -> %d MB (45%% of %d MB VRAM)",
+                SH_DBG("[TEXPACK] GL texture budget capped %d -> %d MB (of %d MB VRAM)",
                        g_PcConfig.texpackBudgetMb, cap, dedicatedMb);
                 g_PcConfig.texpackBudgetMb = cap;
             }
@@ -261,7 +296,7 @@ void HiresOverride_ClampBudgetToVram(void)
             }
             if (want != g_PcConfig.texpackBudgetMb)
             {
-                SH_DBG("[TEXPACK] GL texture budget %d -> %d MB (45%% of %d MB VRAM, auto)",
+                SH_DBG("[TEXPACK] GL texture budget %d -> %d MB (of %d MB VRAM, auto)",
                        g_PcConfig.texpackBudgetMb, want, dedicatedMb);
                 g_PcConfig.texpackBudgetMb = want;
             }
@@ -309,12 +344,206 @@ typedef struct {
     unsigned short rowH[HIRES_POOL_MAX_ROWS];   /* the shader's footprint clamp */
     unsigned long long rowHash[HIRES_POOL_MAX_ROWS]; /* TexPack_LastComposeHash of each resident row; 0 = unknown */
     unsigned rowTick[HIRES_POOL_MAX_ROWS];      /* pump tick this row was last SAMPLED (LRU key) */
+    unsigned rowGen[HIRES_POOL_MAX_ROWS];       /* bumped on every upload of this row: the ray tracer's
+                                                 * copy of the texture is stale when it differs (pc_rt.c) */
     short  nativeClutX, nativeClutY; /* disc TIM's real CLUT rect origin; -1 = unknown.
                                       * Needed to map ABSOLUTE prim cluts onto slot rows
                                       * (see HiresOverride_RestampValidate). */
+    unsigned short layer[HIRES_POOL_MAX_ROWS]; /* texture pool array layer + 1; 0 = none */
 } PoolSlotEntry;
 
 static PoolSlotEntry g_poolSlots[HIRES_POOL_SLOT_MAX];
+
+/* ---- Texture pool array (g_PsxPoolArray) ----------------------------------
+ * A native-resolution pool row is also kept as the 16-bit words VRAM would
+ * hold, in one 256x256 layer of a GL_TEXTURE_2D_ARRAY. Its prims then draw
+ * through the all-format program with VRAM textures and with each other
+ * (ApplyHiresOverride in PsyX_GPU.cpp), where a texture of its own per row
+ * ended the draw call at every change of row: about 500 of the 760 draw calls
+ * an Xbox One submitted per frame outdoors. A layer lives exactly as long as
+ * its row's texture holds that native art; every other upload or delete of the
+ * row drops it. */
+extern int          g_PsxPoolArray;
+extern unsigned int g_PsxPoolArrayTex;
+extern int          g_PsxPoolLayerOut;
+
+#define POOL_LAYER_DIM 256
+static int            s_poolLayerCount  = 0;
+static unsigned char* s_poolLayerUsed   = NULL;
+static int            s_poolLayersLive  = 0;
+static int            s_poolArrayFailed = 0;
+
+static int pool_array_ready(void)
+{
+#if defined(GL_TEXTURE_2D_ARRAY)
+    GLint  maxLayers = 0;
+    GLuint tex       = 0;
+
+    if (!g_PsxPoolArray || s_poolArrayFailed)
+        return 0;
+    if (g_PsxPoolArrayTex != 0)
+        return 1;
+
+    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &maxLayers);
+    s_poolLayerCount = (maxLayers > 1024) ? 1024 : (int)maxLayers;
+    s_poolLayerUsed  = (unsigned char*)calloc((size_t)(s_poolLayerCount > 0 ? s_poolLayerCount : 1), 1);
+    if (s_poolLayerCount < 64 || s_poolLayerUsed == NULL)
+    {
+        SH_DBG("[POOLARRAY] off: %d layers available", s_poolLayerCount);
+        s_poolArrayFailed = 1;
+        return 0;
+    }
+
+    while (glGetError() != GL_NO_ERROR) { }
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RG8, POOL_LAYER_DIM, POOL_LAYER_DIM, s_poolLayerCount,
+                 0, GL_RG, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    if (tex == 0 || glGetError() != GL_NO_ERROR)
+    {
+        if (tex != 0)
+            glDeleteTextures(1, &tex);
+        SH_DBG("[POOLARRAY] off: the %d-layer array could not be created", s_poolLayerCount);
+        s_poolArrayFailed = 1;
+        return 0;
+    }
+    g_PsxPoolArrayTex = tex;
+    SH_DBG("[POOLARRAY] on: %d layers of %dx%d (%d MB)", s_poolLayerCount, POOL_LAYER_DIM, POOL_LAYER_DIM,
+           (s_poolLayerCount * POOL_LAYER_DIM * POOL_LAYER_DIM * 2) >> 20);
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+static void pool_layer_drop(PoolSlotEntry* s, int row)
+{
+    if (s->layer[row] == 0)
+        return;
+    s_poolLayerUsed[s->layer[row] - 1] = 0;
+    s_poolLayersLive--;
+    s->layer[row] = 0;
+}
+
+/* words: w*h 16-bit VRAM words of the row's native art; NULL just drops it. */
+static void pool_layer_store(PoolSlotEntry* s, int row, const unsigned short* words, int w, int h)
+{
+#if defined(GL_TEXTURE_2D_ARRAY)
+    static unsigned short s_layerBuf[POOL_LAYER_DIM * POOL_LAYER_DIM];
+    int l, x, y;
+
+    pool_layer_drop(s, row);
+    if (words == NULL || w <= 0 || h <= 0 || w > POOL_LAYER_DIM || h > POOL_LAYER_DIM || !pool_array_ready())
+        return;
+    for (l = 0; l < s_poolLayerCount && s_poolLayerUsed[l]; l++) { }
+    if (l == s_poolLayerCount)
+    {
+        static int s_fullLogs = 0;
+        if (s_fullLogs++ < 4)
+            SH_DBG("[POOLARRAY] all %d layers in use: the row keeps its own texture", s_poolLayerCount);
+        return;
+    }
+
+    /* Past the art the edge texels repeat, which is what the row texture's
+     * CLAMP_TO_EDGE returns for a UV beyond it. */
+    for (y = 0; y < POOL_LAYER_DIM; y++)
+    {
+        const unsigned short* src = words + (size_t)((y < h) ? y : h - 1) * (size_t)w;
+        unsigned short*       dst = s_layerBuf + (size_t)y * POOL_LAYER_DIM;
+        memcpy(dst, src, (size_t)w * 2);
+        for (x = w; x < POOL_LAYER_DIM; x++)
+            dst[x] = src[w - 1];
+    }
+
+    while (glGetError() != GL_NO_ERROR) { }
+    glBindTexture(GL_TEXTURE_2D_ARRAY, g_PsxPoolArrayTex);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, l, POOL_LAYER_DIM, POOL_LAYER_DIM, 1,
+                    GL_RG, GL_UNSIGNED_BYTE, s_layerBuf);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    if (glGetError() != GL_NO_ERROR)
+        return;
+    s_poolLayerUsed[l] = 1;
+    s_poolLayersLive++;
+    s->layer[row] = (unsigned short)(l + 1);
+#else
+    (void)words; (void)w; (void)h;
+    pool_layer_drop(s, row);
+#endif
+}
+
+/* The VRAM words a 4/8bpp pixel block shows through one CLUT row. Caller frees. */
+static unsigned short* pool_words_from_indices(const unsigned char* pixels, int rowBytes, int pixW, int h,
+                                               const unsigned char* clutBytes, int clutW, int bpp)
+{
+    unsigned short* words = (unsigned short*)malloc((size_t)pixW * (size_t)h * 2);
+    int             x, y;
+
+    if (words == NULL)
+        return NULL;
+    for (y = 0; y < h; y++)
+    {
+        const unsigned char* src = pixels + (size_t)y * (size_t)rowBytes;
+        for (x = 0; x < pixW; x++)
+        {
+            unsigned int idx;
+            if (bpp == 4)
+                idx = ((x >> 1) < rowBytes) ? ((x & 1) ? ((src[x >> 1] >> 4) & 0xF) : (src[x >> 1] & 0xF)) : 0;
+            else
+                idx = (x < rowBytes) ? src[x] : 0;
+            if ((int)idx >= clutW)
+                idx = 0;
+            words[(size_t)y * (size_t)pixW + (size_t)x] =
+                (unsigned short)(clutBytes[idx * 2] | (clutBytes[idx * 2 + 1] << 8));
+        }
+    }
+    return words;
+}
+
+/* pool_words_from_indices for CLUT row clutRow of a 4/8bpp TIM file, with the
+ * same row clamp parse_tim_to_rgba applies. NULL for anything else. */
+static unsigned short* pool_words_from_tim(const unsigned char* data, unsigned int size, int clutRow, int* outW, int* outH)
+{
+    const unsigned char* p;
+    const unsigned char* end = data + size;
+    unsigned int         flags, blockLen;
+    int                  bpp, clutW, clutH, cellW, pixW, pixH;
+
+    if (size < 20 || data[0] != 0x10 || data[1] != 0 || data[2] != 0 || data[3] != 0)
+        return NULL;
+    flags = (unsigned int)data[4] | ((unsigned int)data[5] << 8);
+    if ((flags & 0x7) > 1 || !((flags >> 3) & 1))
+        return NULL;
+    bpp = ((flags & 0x7) == 0) ? 4 : 8;
+
+    p        = data + 8;
+    blockLen = (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+    clutW    = (int)(p[8] | (p[9] << 8));
+    clutH    = (int)(p[10] | (p[11] << 8));
+    if (blockLen < 12 || p + blockLen > end || clutW <= 0)
+        return NULL;
+    if (clutRow >= clutH)
+        clutRow = 0;
+    {
+        const unsigned char* clut = p + 12 + (size_t)clutRow * (size_t)clutW * 2;
+
+        p += blockLen;
+        if (p + 12 > end || clut + (size_t)clutW * 2 > p)
+            return NULL;
+        cellW = (int)(p[8] | (p[9] << 8));
+        pixH  = (int)(p[10] | (p[11] << 8));
+        pixW  = (bpp == 4) ? cellW * 4 : cellW * 2;
+        if (pixW <= 0 || pixH <= 0 || p + 12 + (size_t)cellW * 2 * (size_t)pixH > end)
+            return NULL;
+        *outW = pixW;
+        *outH = pixH;
+        return pool_words_from_indices(p + 12, cellW * 2, pixW, pixH, clut, clutW, bpp);
+    }
+}
 
 /* Advanced once per pumped frame. Only the ordering matters, so wrap is
  * harmless: comparisons below are on age (now - tick) in unsigned arithmetic. */
@@ -382,6 +611,7 @@ int HiresOverride_EvictColdestPackRow(unsigned minAgeTicks,
         PoolSlotEntry* s = &g_poolSlots[bestSlot];
         glDeleteTextures(1, &s->glTexture[bestRow]);
         s->glTexture[bestRow] = 0;
+        pool_layer_drop(s, bestRow);
         s->rowHash[bestRow]   = 0;
         pack_credit(&s->rowPackBytes[bestRow]);
 
@@ -434,6 +664,7 @@ int HiresOverride_EvictColdestPackRow(unsigned minAgeTicks,
             glDeleteTextures(1, &e->glTexture);
             pack_credit(&e->packBytes);
             g_entries[bestEntry] = g_entries[--g_numEntries];
+            g_hiresEntriesGen++;
         }
     }
 
@@ -453,6 +684,30 @@ void HiresOverride_PoolSlotSetNativeClut(int slotId, int clutX, int clutY)
     if (slotId < 0 || slotId >= HIRES_POOL_SLOT_MAX) return;
     g_poolSlots[slotId].nativeClutX = (short)clutX;
     g_poolSlots[slotId].nativeClutY = (short)clutY;
+}
+
+/* The palette a pool slot's texture had on the disc, and that of one of its
+ * rows: what names the texture (the map's texture list knows it by that). */
+int HiresOverride_PoolSlotNativeClut(int slotId, int* clutX, int* clutY)
+{
+    if (!g_initialized || slotId < 0 || slotId >= HIRES_POOL_SLOT_MAX || g_poolSlots[slotId].nativeClutX < 0)
+        return 0;
+    *clutX = g_poolSlots[slotId].nativeClutX;
+    *clutY = g_poolSlots[slotId].nativeClutY;
+    return 1;
+}
+
+int HiresOverride_PoolClutToNative(int clutWord)
+{
+    const int q = ((clutWord >> 6) & 0x3FF) - HIRES_POOL_CLUT_ROW_BASE;
+    int       slotId, cx, cy;
+
+    if (!(clutWord & 0x8000) || q < 0)
+        return -1;
+    slotId = (q / HIRES_POOL_MAX_ROWS) * 64 + (clutWord & 0x3F);
+    if (!HiresOverride_PoolSlotNativeClut(slotId, &cx, &cy))
+        return -1;
+    return (((cy + q % HIRES_POOL_MAX_ROWS) & 0x1FF) << 6) | ((cx >> 4) & 0x3F);
 }
 
 /* A restamped prim clut must encode a BACKED pool slot. The rebase in
@@ -609,11 +864,23 @@ int HiresOverride_PoolSlotRestoreNativeRow(int slotId, int row,
     rc = upload_rgba(&s->glTexture[row], rgba, pixW, h,
                      (pixW == nativePixelW && h == nativePixelH));
     free(rgba);
-    if (rc != 0) return -1;
+    if (rc != 0)
+    {
+        pool_layer_drop(s, row);
+        return -1;
+    }
+    {
+        unsigned short* words = NULL;
+        if (pixW == nativePixelW && h == nativePixelH)
+            words = pool_words_from_indices(pixels, rowBytes, pixW, h, (const unsigned char*)clutRow, clutW, bpp);
+        pool_layer_store(s, row, words, pixW, h);
+        free(words);
+    }
 
     s->rowW[row]    = (unsigned short)pixW;
     s->rowH[row]    = (unsigned short)h;
     s->rowHash[row] = 0;
+    s->rowGen[row]++;
     s->rowTick[row] = g_hiresTick;
     pack_credit(&s->rowPackBytes[row]); /* native art is not pack-budgeted */
     if (nativePixelW > 0) s->nativeW = nativePixelW;
@@ -627,6 +894,7 @@ void HiresOverride_Init(void)
 
     if (g_initialized) return;
     g_numEntries = 0;
+    g_hiresEntriesGen++;
     for (i = 0; i < HIRES_POOL_SLOT_MAX; i++)
     {
         g_poolSlots[i].nativeClutX = -1;
@@ -826,6 +1094,22 @@ static int decode_to_rgba(const char* tag,
         }
         *outBpp = 32;
     }
+    else if (size >= 4 && data[0] == 'D' && data[1] == 'D' &&
+             data[2] == 'S' && data[3] == ' ')
+    {
+        /* A BC7 .dds that is not going up compressed: the GPU has no BPTC
+         * (every iOS device, much of mobile GLES). Expanded here with the same
+         * decoder the texture-pack compositor uses, so it takes the ordinary
+         * RGBA upload like a PNG. Dds_DecodeRgba logs an unsupported format
+         * itself. */
+        *outRGBA = Dds_DecodeRgba(data, (int)size, outW, outH);
+        if (*outRGBA == NULL)
+        {
+            SH_DBG("[HIRES] %s: DDS decode failed (size=%u)", tag, size);
+            return -1;
+        }
+        *outBpp = 32;
+    }
     else if (parse_tim_to_rgba(data, size, outRGBA, outW, outH, outBpp,
                                clutRow, outClutRows) != 0)
     {
@@ -883,6 +1167,7 @@ int HiresOverride_RegisterFromTim(const char* timPath,
     free(rgba);
 
     HiresEntry* e = &g_entries[g_numEntries++];
+    g_hiresEntriesGen++;
     e->vramX = targetVramX;
     e->vramY = targetVramY;
     e->vramW = targetVramW;
@@ -933,7 +1218,13 @@ int HiresOverride_PoolSlotRegister(int slotId,
     /* BC7 .dds replacement: upload the compressed blocks straight through rather
      * than expanding to RGBA8. Same 4x VRAM saving the format exists for, and it
      * keeps a real 8-bit alpha for the override shader's cutout. A whole-image
-     * .dds covers the slot, so it lands on row 0 like any whole-image PNG. */
+     * .dds covers the slot, so it lands on row 0 like any whole-image PNG.
+     *
+     * Only where the GPU has BPTC. Without it the upload can only fail, and
+     * this used to return there, so a loose .dds never showed on iOS; now it
+     * falls through to the RGBA loop, which decode_to_rgba feeds by expanding
+     * the blocks on the CPU. */
+    if (Dds_BptcSupported())
     {
         s_DdsBptc probe;
         if (Dds_ParseBptc(data, (int)size, &probe))
@@ -947,6 +1238,7 @@ int HiresOverride_PoolSlotRegister(int slotId,
                     glDeleteTextures(1, &ds->glTexture[r2]);
                     ds->glTexture[r2] = 0;
                 }
+                pool_layer_drop(ds, r2);
                 pack_credit(&ds->rowPackBytes[r2]);
             }
             if (Dds_UploadBptc(&ds->glTexture[0], data, (int)size,
@@ -1036,10 +1328,26 @@ int HiresOverride_PoolSlotRegister(int slotId,
                             w, h, (w == nativePixelW && h == nativePixelH)) != 0)
             {
                 free(rgba);
+                pool_layer_drop(rowSlot, rowIdx);
                 status = (r == 0) ? -1 : 0;
                 break;
             }
             free(rgba);
+            {
+                unsigned short* words = NULL;
+                int             ww = 0, wh = 0;
+                if ((srcBpp == 4 || srcBpp == 8) && w == nativePixelW && h == nativePixelH)
+                {
+                    words = pool_words_from_tim(data, size, r, &ww, &wh);
+                    if (words != NULL && (ww != w || wh != h))
+                    {
+                        free(words);
+                        words = NULL;
+                    }
+                }
+                pool_layer_store(rowSlot, rowIdx, words, w, h);
+                free(words);
+            }
             if (r < HIRES_POOL_MAX_ROWS)
             {
                 doneRows = r + 1;
@@ -1066,6 +1374,7 @@ int HiresOverride_PoolSlotRegister(int slotId,
             glDeleteTextures(1, &s->glTexture[r]);
             s->glTexture[r] = 0;
         }
+        pool_layer_drop(s, r);
         pack_credit(&s->rowPackBytes[r]);
     }
 
@@ -1152,13 +1461,22 @@ static int upload_rgba(GLuint* tex, const unsigned char* rgba, int w, int h, int
          * grown-as-needed zeroed staging buffer. */
         static unsigned char* s_zeroFill = NULL;
         static int            s_zeroBytes = 0;
+        /* NVIDIA reads new storage as zeros (the comment above), so there the
+         * prefill only doubles the transfer: a 1024x1024 pack row took ~30 ms
+         * on a GTX 1650, half of it this. Decided once from GL_VENDOR. */
+        static int            s_prefill = -1;
         int                   need = w * h * 4;
-        if (need > s_zeroBytes)
+        if (s_prefill < 0)
+        {
+            const char* vendor = (const char*)glGetString(GL_VENDOR);
+            s_prefill = !(vendor != NULL && strstr(vendor, "NVIDIA") != NULL);
+        }
+        if (s_prefill && need > s_zeroBytes)
         {
             unsigned char* nz = (unsigned char*)realloc(s_zeroFill, (size_t)need);
             if (nz) { s_zeroFill = nz; memset(s_zeroFill, 0, (size_t)need); s_zeroBytes = need; }
         }
-        if (s_zeroFill != NULL && s_zeroBytes >= need)
+        if (s_prefill && s_zeroFill != NULL && s_zeroBytes >= need)
         {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
                          GL_RGBA, GL_UNSIGNED_BYTE, s_zeroFill);
@@ -1167,7 +1485,7 @@ static int upload_rgba(GLuint* tex, const unsigned char* rgba, int w, int h, int
         }
         else
         {
-            /* Zero buffer alloc failed — fall back to the direct upload. */
+            /* No prefill wanted, or the zero buffer could not be had. */
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
                          GL_RGBA, GL_UNSIGNED_BYTE, rgba);
         }
@@ -1290,6 +1608,23 @@ static int upload_rgba(GLuint* tex, const unsigned char* rgba, int w, int h, int
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, nearest ? GL_NEAREST : GL_LINEAR);
     }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, nearest ? GL_NEAREST : GL_LINEAR);
+/* Compiled out for the phones and the browser: their GL headers have no such
+ * query at all, and their renderer never asked this of a texture either. */
+#if !defined(__ANDROID__) && !defined(SH_IOS) && !defined(__EMSCRIPTEN__)
+    if (g_grCaps.texLevelParam)
+    {
+        /* Asked once here, where the storage changes, and handed to the
+         * renderer: its per-frame filter asked the same of every texture on
+         * every frame, a round trip to the driver each time. The driver's
+         * answer rather than what was requested above, so a chain that could
+         * not be built still falls back to plain linear there. */
+        extern void GR_NoteTextureMips(unsigned int tex, int hasMips);
+        GLint       mipW = 0;
+
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &mipW);
+        GR_NoteTextureMips(*tex, mipW > 0);
+    }
+#endif
 
     /* Tell the renderer this one is off-limits to the global filtering setting.
      * Filtering is applied per BIND now, so without this the mode chosen above
@@ -1304,6 +1639,14 @@ static int upload_rgba(GLuint* tex, const unsigned char* rgba, int w, int h, int
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
     return 0;
+}
+
+void HiresOverride_DeleteTexture(unsigned int texture)
+{
+    GLuint t = (GLuint)texture;
+
+    if (t != 0)
+        glDeleteTextures(1, &t);
 }
 
 unsigned int HiresOverride_CreateTextureRGBA(const unsigned char* rgba, int w, int h)
@@ -1347,6 +1690,7 @@ int HiresOverride_PoolSlotRegisterRGBAKeyed(int slotId, int row,
         return 0;
     }
 
+    pool_layer_drop(s, row);
     if (upload_rgba(&s->glTexture[row], rgba, w, h,
                     (w == nativePixelW && h == nativePixelH)) != 0)
     {
@@ -1373,8 +1717,42 @@ int HiresOverride_PoolSlotRegisterRGBAKeyed(int slotId, int row,
      * the want that triggered this compose fires again immediately. The
      * lookup's sample stamp lands on `useRow`, which is row 0 while this row is
      * still empty, so it never reaches the row actually being built. */
+    s->rowGen[row]++;
     s->rowTick[row] = g_hiresTick;
     return 0;
+}
+
+int HiresOverride_PoolSlotPeek(int clutWord, unsigned* outGlTexture, int* outNativeW, int* outNativeH,
+                               unsigned* outStamp)
+{
+    const int q = ((clutWord >> 6) & 0x3FF) - HIRES_POOL_CLUT_ROW_BASE;
+    const PoolSlotEntry* s;
+    int       slotId, row;
+
+    if (!(clutWord & 0x8000) || q < 0)
+    {
+        return 0;
+    }
+    slotId = (q / HIRES_POOL_MAX_ROWS) * 64 + (clutWord & 0x3F);
+    row    = q % HIRES_POOL_MAX_ROWS;
+    if (slotId >= HIRES_POOL_SLOT_MAX)
+    {
+        return 0;
+    }
+    s = &g_poolSlots[slotId];
+    if (s->glTexture[row] == 0)
+    {
+        row = 0;
+    }
+    if (s->glTexture[row] == 0 || s->nativeW <= 0 || s->nativeH <= 0)
+    {
+        return 0;
+    }
+    *outGlTexture = (unsigned)s->glTexture[row];
+    *outNativeW   = s->nativeW;
+    *outNativeH   = s->nativeH;
+    *outStamp     = s->rowGen[row];
+    return 1;
 }
 
 int HiresOverride_PoolSlotRegisterRGBA(int slotId, int row,
@@ -1418,12 +1796,30 @@ int HiresOverride_PoolSlotRegisterDdsKeyed(int slotId, int row,
         return 0;
     }
 
+    /* No BPTC on this GPU: expand on the CPU and register through the RGBA
+     * twin, which charges the budget at the RGBA rate the texture really
+     * costs. After the skip above, so a redundant re-register never decodes.
+     * The decoded size is mip 0's, the same w/h the skip compares next time. */
+    if (!Dds_BptcSupported())
+    {
+        int            dw = 0, dh = 0, rc;
+        unsigned char* rgba = Dds_DecodeRgba(ddsBytes, (int)ddsSize, &dw, &dh);
+
+        if (rgba == NULL) return -1;
+        rc = HiresOverride_PoolSlotRegisterRGBAKeyed(slotId, row, rgba, dw, dh,
+                                                     nativePixelW, nativePixelH,
+                                                     contentHash);
+        free(rgba);
+        return rc;
+    }
+
     /* Sampling must not depend on the pack's FORMAT: upload_rgba derives
      * `nearest` from native-vs-upscaled and additionally honours the font
      * atlas's force-nearest, so the .dds twin has to do both or the same
      * texture renders differently once converted (a font TIM shipped as .dds
      * came back bilinear+mipmapped, re-opening the gutterless-cell ghost text
      * a3e7973cf fixed for .png). */
+    pool_layer_drop(s, row);
     if (Dds_UploadBptc(&s->glTexture[row], ddsBytes, (int)ddsSize,
                        s_forceNearestUpload ||
                        (w == nativePixelW && h == nativePixelH)) != 0)
@@ -1446,6 +1842,7 @@ int HiresOverride_PoolSlotRegisterDdsKeyed(int slotId, int row,
     s->rowH[row] = (unsigned short)h;
     s->nativeW = nativePixelW;
     s->nativeH = nativePixelH;
+    s->rowGen[row]++;
     s->rowTick[row] = g_hiresTick; /* see the RGBA twin */
     return 0;
 }
@@ -1493,6 +1890,7 @@ int HiresOverride_DropVramRect(int vramX, int vramY, int vramW, int vramH,
     }
     pack_credit(&e->packBytes);
     *e = g_entries[--g_numEntries];
+    g_hiresEntriesGen++;
     return 0;
 }
 
@@ -1560,6 +1958,7 @@ int HiresOverride_RegisterRGBAKeyed(const char* label,
      * maximally cold to the evictor, which would free it before a single prim
      * ever sampled it. */
     e->tick = g_hiresTick;
+    g_hiresEntriesGen++;
 
     e->vramX = targetVramX;
     e->vramY = targetVramY;
@@ -1622,6 +2021,23 @@ int HiresOverride_RegisterDdsKeyed(const char* label,
         return 0;
     }
 
+    /* No BPTC: the same CPU fallback as the pool twin. Before an entry is
+     * claimed here, because the RGBA twin finds or claims its own. */
+    if (!Dds_BptcSupported())
+    {
+        int            dw = 0, dh = 0, rc;
+        unsigned char* rgba = Dds_DecodeRgba(ddsBytes, (int)ddsSize, &dw, &dh);
+
+        if (rgba == NULL) return -1;
+        rc = HiresOverride_RegisterRGBAKeyed(label, rgba, dw, dh,
+                                             targetVramX, targetVramY,
+                                             targetVramW, targetVramH,
+                                             targetClutX, targetClutY,
+                                             originalBitDepth, contentHash);
+        free(rgba);
+        return rc;
+    }
+
     if (e == NULL)
     {
         if (g_numEntries >= MAX_HIRES_OVERRIDES)
@@ -1657,6 +2073,7 @@ int HiresOverride_RegisterDdsKeyed(const char* label,
     pack_charge(&e->packBytes, (w + 3) / 4, h);
     e->contentHash = contentHash;
     e->tick = g_hiresTick; /* see the RGBA twin */
+    g_hiresEntriesGen++;
 
     e->vramX = targetVramX;
     e->vramY = targetVramY;
@@ -1681,6 +2098,32 @@ int HiresOverride_RegisterRGBA(const char* label,
     return HiresOverride_RegisterRGBAKeyed(label, rgba, w, h, targetVramX, targetVramY,
                                            targetVramW, targetVramH, targetClutX, targetClutY,
                                            originalBitDepth, 0);
+}
+
+/* Content hash of a loose file's bytes, so a re-registration of the same file
+ * at the same key can keep the texture it already made: the paper map's
+ * 3200x4800 PNG was decoded again on every open (220-330 ms each). */
+static unsigned long long loose_hash(const unsigned char* data, unsigned int size)
+{
+    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)size;
+    unsigned int       i = 0;
+
+    for (; i + 8 <= size; i += 8)
+    {
+        unsigned long long v;
+        memcpy(&v, data + i, 8);
+        h = (h ^ v) * 1099511628211ULL;
+    }
+    for (; i < size; i++)
+        h = (h ^ data[i]) * 1099511628211ULL;
+    return h ? h : 1;
+}
+
+static int loose_cached(int vx, int vy, int vw, int vh, int cx, int cy, int bpp, unsigned long long hash)
+{
+    const HiresEntry* e = find_keyed(vx, vy, vw, vh, cx, cy, bpp);
+
+    return e != NULL && e->glTexture != 0 && e->contentHash == hash;
 }
 
 /* A loose per-row PNG/TIM overlays ONE palette row on top of the disc-decoded
@@ -1710,16 +2153,20 @@ int HiresOverride_RegisterLoosePngRow(const char* label,
                                       int targetClutX, int targetClutY,
                                       int originalBitDepth)
 {
-    unsigned char* rgba = NULL;
-    int w = 0, h = 0, bpp = 0, rc;
+    unsigned char*     rgba = NULL;
+    int                w = 0, h = 0, bpp = 0, rc;
+    unsigned long long hash = loose_hash(data, size);
 
+    if (loose_cached(targetVramX, targetVramY, targetVramW, targetVramH, targetClutX, targetClutY,
+                     originalBitDepth, hash))
+        return 0;
     if (decode_to_rgba(label, data, size, &rgba, &w, &h, &bpp, 0, NULL) != 0)
     {
         return -1;
     }
-    rc = HiresOverride_RegisterRGBA(label, rgba, w, h,
-                                    targetVramX, targetVramY, targetVramW, targetVramH,
-                                    targetClutX, targetClutY, originalBitDepth);
+    rc = HiresOverride_RegisterRGBAKeyed(label, rgba, w, h,
+                                         targetVramX, targetVramY, targetVramW, targetVramH,
+                                         targetClutX, targetClutY, originalBitDepth, hash);
     free(rgba);
     return rc;
 }
@@ -1737,7 +2184,12 @@ int HiresOverride_RegisterLoosePngAllRows(const char* label,
     /* BC7 .dds whole-image replacement on the VRAM-rect path (regular/map/HUD
      * textures — the pool/chara path already detects .dds in PoolSlotRegister).
      * Upload the compressed file at each palette row's clut cell, like the RGBA
-     * loop below, so any palette a prim selects samples it. */
+     * loop below, so any palette a prim selects samples it.
+     *
+     * Only where the GPU has BPTC; otherwise decode_to_rgba below expands the
+     * file once and every row takes the RGBA registration. (The keyed twin
+     * would also fall back, but per row, decoding the same file each time.) */
+    if (Dds_BptcSupported())
     {
         s_DdsBptc probe;
         if (Dds_ParseBptc(data, (int)size, &probe))
@@ -1755,23 +2207,37 @@ int HiresOverride_RegisterLoosePngAllRows(const char* label,
         }
     }
 
-    if (decode_to_rgba(label, data, size, &rgba, &w, &h, &bpp, 0, NULL) != 0)
     {
-        return -1;
-    }
-    if (rows < 1) rows = 1;
+        unsigned long long hash   = loose_hash(data, size);
+        int                cached = 1;
+
+        if (rows < 1) rows = 1;
+        for (r = 0; r < rows && cached; r++)
+        {
+            cached = loose_cached(targetVramX, targetVramY, targetVramW, targetVramH, targetClutX,
+                                  targetClutY + r, originalBitDepth, hash);
+            if (targetClutX < 0 || targetClutY < 0) break;
+        }
+        if (cached)
+            return 0;
+
+        if (decode_to_rgba(label, data, size, &rgba, &w, &h, &bpp, 0, NULL) != 0)
+        {
+            return -1;
+        }
     for (r = 0; r < rows; r++)
     {
         /* Register the same image at each palette row's clut cell so every
          * palette a prim selects maps to it. No CLUT (16bpp / clut < 0) means
          * one palette-less entry — register once. */
-        if (HiresOverride_RegisterRGBA(label, rgba, w, h,
-                                       targetVramX, targetVramY, targetVramW, targetVramH,
-                                       targetClutX, targetClutY + r, originalBitDepth) == 0)
+        if (HiresOverride_RegisterRGBAKeyed(label, rgba, w, h,
+                                            targetVramX, targetVramY, targetVramW, targetVramH,
+                                            targetClutX, targetClutY + r, originalBitDepth, hash) == 0)
         {
             ok++;
         }
         if (targetClutX < 0 || targetClutY < 0) break;
+    }
     }
     free(rgba);
     return (ok > 0) ? 0 : -1;
@@ -1797,6 +2263,7 @@ void HiresOverride_PoolSlotsReset(void)
                 g_poolSlots[i].glTexture[r] = 0;
                 if (r == 0) live++;
             }
+            pool_layer_drop(&g_poolSlots[i], r);
             pack_credit(&g_poolSlots[i].rowPackBytes[r]);
         }
         g_poolSlots[i].nativeW = 0;
@@ -1830,6 +2297,7 @@ void HiresOverride_CharaPoolSlotReset(int slotId)
                 glDeleteTextures(1, &g_poolSlots[a].glTexture[r]);
                 g_poolSlots[a].glTexture[r] = 0;
             }
+            pool_layer_drop(&g_poolSlots[a], r);
             pack_credit(&g_poolSlots[a].rowPackBytes[r]);
         }
         g_poolSlots[a].nativeW = 0;
@@ -1875,6 +2343,7 @@ void HiresOverride_InvalidateVramRect(int x, int y, int w, int h)
             }
             pack_credit(&e->packBytes);
             g_entries[i] = g_entries[--g_numEntries];
+            g_hiresEntriesGen++;
             continue;
         }
         i++;
@@ -1948,6 +2417,7 @@ unsigned int HiresOverride_LookupByTpageClut(int tpage, int clut,
                      * the row actually served (useRow), which is the one whose
                      * texture eviction would delete. */
                     s->rowTick[useRow] = g_hiresTick;
+                    g_PsxPoolLayerOut = (s->layer[useRow] != 0) ? (int)s->layer[useRow] - 1 : -1;
                     if (outNativePixelW) *outNativePixelW = s->nativeW;
                     if (outNativePixelH) *outNativePixelH = s->nativeH;
                     if (outOffsetX)      *outOffsetX      = 0;
@@ -2000,16 +2470,42 @@ unsigned int HiresOverride_LookupByTpageClut(int tpage, int clut,
      * TIM keep the final coordinate non-negative. */
     int pageCellW = (bd == 4) ? 64 : (bd == 8) ? 128 : 256;
 
-    for (int i = 0; i < g_numEntries; i++)
+    /* The scan below depends only on (tpage, clut) and the entry table, and a
+     * pack-heavy frame repeats the same few keys for thousands of prims while
+     * each miss walks every entry. */
+    int hit;
     {
-        HiresEntry* e = &g_entries[i];
-        if (e->originalBitDepth != bd) continue;
-        if (tpx >= e->vramX + e->vramW || tpx + pageCellW <= e->vramX) continue;
-        if (tpy >= e->vramY + e->vramH || tpy + 256 <= e->vramY) continue;
-        if (e->clutX >= 0)
+        static struct { unsigned key; unsigned gen; int idx; } s_memo[256];
+        const unsigned key = ((unsigned)(tpage & 0xFFFF) << 16) | (unsigned)(clut & 0xFFFF);
+        const unsigned m   = (key * 2654435761u) >> 24;
+
+        if (s_memo[m].gen == g_hiresEntriesGen && s_memo[m].key == key)
+            hit = s_memo[m].idx;
+        else
         {
-            if (cx != e->clutX || cy != e->clutY) continue;
+            hit = -1;
+            for (int i = 0; i < g_numEntries; i++)
+            {
+                HiresEntry* e = &g_entries[i];
+                if (e->originalBitDepth != bd) continue;
+                if (tpx >= e->vramX + e->vramW || tpx + pageCellW <= e->vramX) continue;
+                if (tpy >= e->vramY + e->vramH || tpy + 256 <= e->vramY) continue;
+                if (e->clutX >= 0)
+                {
+                    if (cx != e->clutX || cy != e->clutY) continue;
+                }
+                hit = i;
+                break;
+            }
+            s_memo[m].key = key;
+            s_memo[m].gen = g_hiresEntriesGen;
+            s_memo[m].idx = hit;
         }
+    }
+
+    if (hit >= 0)
+    {
+        HiresEntry* e = &g_entries[hit];
         {
             /* vramX/W are in 16-bit VRAM cells; texels per cell depends on
              * the bit depth. The offset is where this prim's tpage origin

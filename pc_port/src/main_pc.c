@@ -21,6 +21,7 @@
 #include "gpu.h"
 #include "sh_log.h"
 #include "psx_memory.h"
+#include "miniz.h"          /* mz_crc32: distinguish Japanese retail revisions */
 #include "pc_config.h"
 #include "hires_override.h" /* HiresOverride_ClampBudgetToVram */
 #include "pc_audio_config.h"
@@ -201,16 +202,6 @@ void Pc_ApplyActiveControlScheme(void)
     Pc_ApplyControlConfig(g_DebugThirdPersonCam ? &g_PcConfig.altcam : &g_PcConfig.classic);
 }
 
-/* Force the classic (default) control scheme regardless of the active camera.
- * Menus always navigate with the default binds, so an alternate camera's binds
- * (mouse-look / remapped buttons) don't leak into menu navigation. Restored to
- * the camera-matched scheme via Pc_ApplyActiveControlScheme on return to
- * gameplay (driven by Pc_ControlStyleUpdate). */
-void Pc_ApplyClassicControlScheme(void)
-{
-    Pc_ApplyControlConfig(&g_PcConfig.classic);
-}
-
 /* Demo play file buffer pointer - default PSX address needs runtime init */
 typedef struct s_DemoFrameData s_DemoFrameData;
 extern s_DemoFrameData* g_Demo_PlayFileBufferPtr;
@@ -240,10 +231,17 @@ const char* SH_LogPath(void)
     return s_logPath;
 }
 
+/* The session's log file, once created. Turning logging off (Sh_LogSetEnabled)
+ * only parks g_ShDebugLog; this handle stays open for the rest of the run, so
+ * turning it back on resumes the same file, and nothing is ever closed,
+ * truncated or deleted by toggling. Append, never "w": the name is per-run
+ * already, and nothing here may ever truncate a log. */
+static FILE* s_ShLogFile = NULL;
+
 void SH_DebugLogInit(void)
 {
     if (!g_ShDebugLog) {
-        g_ShDebugLog = fopen(SH_LogPath(), "w");
+        g_ShDebugLog = s_ShLogFile = fopen(SH_LogPath(), "a");
         if (!g_ShDebugLog) {
             /* Last resort — fall back to stdout so we don't crash on the
              * first SH_DBG. Caller (main) normally pre-opens this. */
@@ -314,6 +312,12 @@ unsigned int PcPort_FileTableStartSector(int fileIdx)
  * offsets are chosen here from whichever disc is present. */
 static char g_GameDiscPath[1024] = { 0 };
 static int  g_DiscResolved       = 0;
+static u32  s_JpnOverlayLinkBase = 0x800CBBD0u;
+
+u32 PcPort_GetJpnOverlayLinkBase(void)
+{
+    return s_JpnOverlayLinkBase;
+}
 
 /* Read the boot executable name (SLUS/SLES/SLPM prefix) from a BIN's ISO9660
  * root directory to identify the region. Returns a Region_* value or -1. */
@@ -322,7 +326,6 @@ static int Pc_DetectRegionFromBin(const char* path)
     FILE*         f = fopen(path, "rb");
     unsigned char sec[2048];
     unsigned int  rlba;
-    unsigned int  exeLba = 0;
     unsigned      o;
     int           region = -1;
 
@@ -352,24 +355,9 @@ static int Pc_DetectRegionFromBin(const char* path)
                      memcmp(&sec[o + 33], "SIPS", 4) == 0)
             {
                 region = Region_JPN;
-                exeLba = sec[o + 2] | (sec[o + 3] << 8) | (sec[o + 4] << 16) | ((unsigned)sec[o + 5] << 24);
             }
         }
         o += L;
-    }
-
-    /* NTSC-J: the region tables in this build are for the Rev 1/Rev 2 exe
-     * (SLPM-86192 99-06-02, PS-X EXE t_size 0x13800). The first print shifts
-     * the containers and file table slightly — flag it rather than misload. */
-    if (region == Region_JPN && exeLba != 0)
-    {
-        unsigned int tSize = 0;
-        fseek(f, (long)exeLba * 2352 + 24, SEEK_SET);
-        if (fread(sec, 1, 2048, f) == 2048 && memcmp(sec, "PS-X EXE", 8) == 0)
-            tSize = sec[0x1C] | (sec[0x1D] << 8) | (sec[0x1E] << 16) | ((unsigned)sec[0x1F] << 24);
-        if (tSize != 0x13800)
-            SH_WARN("NTSC-J disc looks like the FIRST PRINT (exe t_size %#x, expected 0x13800 for Rev 1/2) — "
-                    "using Rev 1/2 tables; some files may misload", tSize);
     }
 
     fclose(f);
@@ -503,6 +491,25 @@ static void Pc_RemapFileTableFromDisc(const char* discPath)
 static void Pc_ApplyDiscRegion(const char* discPath, e_GameRegion region)
 {
     Fs_InitFileTableForRegion(region);
+    s_JpnOverlayLinkBase = 0x800CBBD0u;
+    if (region == Region_JPN && discPath && discPath[0])
+    {
+        unsigned char* exe = NULL;
+        unsigned       size = 0;
+
+        /* Both revisions use SLPM-86192 AND t_size 0x13800. Use the same
+         * first-4096-byte fingerprint as silentassets, not that header size.
+         * The existing disc-table remap below supplies Rev 0's sectors. */
+        if (Pc_ReadDiscExe(discPath, &exe, &size))
+        {
+            if (size >= 4096 && mz_crc32(0, exe, 4096) == 0x1532C55Cu)
+            {
+                s_JpnOverlayLinkBase = 0x800CBAA8u;
+                SH_LOG("NTSC-J Rev 0 (1999-01-26): using original overlay link base");
+            }
+            free(exe);
+        }
+    }
     if (discPath && discPath[0])
         Pc_RemapFileTableFromDisc(discPath);
     /* Also to the log file: the "Disc:" SH_LOG line only reaches stdout/the
@@ -678,6 +685,7 @@ static void PrintBanner(void)
 }
 
 static int s_SkipToGameArg = 0;
+static const char* s_RendererArg = NULL;
 
 static void ParseArgs(int argc, char* argv[])
 {
@@ -695,22 +703,120 @@ static void ParseArgs(int argc, char* argv[])
              * ever SET it, so the option silently did nothing. */
             s_SkipToGameArg = 1;
         }
+        else if (strcmp(argv[i], "-renderer") == 0 && i + 1 < argc)
+        {
+            s_RendererArg = argv[i + 1];
+            i++;
+        }
+        else if (strcmp(argv[i], "-fullshaders") == 0)
+        {
+            extern int g_PsyX_LeanShaders;
+            g_PsyX_LeanShaders = 0;
+        }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
         {
             printf("Usage: SilentHillPC [options]\n");
             printf("Options:\n");
             printf("  -data <path>    Path to game data directory or CD image\n");
+            printf("  -renderer <name> Override the config's renderer (gl, d3d11, vulkan, ...)\n");
             printf("  -h, --help      Show this help\n");
             exit(0);
         }
     }
 }
 
+extern int (*g_PsyX_TextGlyphTest)(int tpage, int clut);
+extern int Font_IsTextGlyphPrim(int tpage, int clut);
+extern int BootScreen_IsLogoPrim(int clut);
+
+/* Kanji/hanzi cells, and the boot screens' logo images. */
+static int Pc_UnfilteredPrim(int tpage, int clut)
+{
+    return Font_IsTextGlyphPrim(tpage, clut) || BootScreen_IsLogoPrim(clut);
+}
+
+/* What every log opens with, whether logging was on at boot or turned on
+ * later from the quick menu. */
+static void Sh_LogSessionHeader(void)
+{
+    {
+        /* Build identification — first thing to check in user logs.
+         * Generated fresh each build by cmake/gen_build_info.cmake. */
+        #include "sh_build_info.h"
+        SH_DBG("[SH] build " SH_BUILD_GIT_HASH " (" SH_BUILD_STAMP ")");
+    }
+    /* The user's actual settings, verbatim. Costs one pass over a small
+     * file at boot and removes the guesswork from every bug report. */
+    PcConfig_LogEffective("config.cfg");
+    /* One-line render-config fingerprint: these are the axes every remote
+     * corruption report gets bisected on — stop having to ask for the cfg. */
+    SH_DBG("[CONFIG] flashlight_mode=%d use_pgxp=%d resident_textures=%d global_chara_pool=%d",
+           g_PcConfig.flashlightMode, g_PcConfig.usePgxp,
+           g_PcConfig.residentTextures, g_PcConfig.globalCharaPool);
+}
+
+/* enable_debug_log at runtime (quick menu, Debug page). On creates this run's
+ * file only if there is none yet, otherwise resumes the same one; off flushes
+ * and stops writing to it. Returns 0 if the file could not be opened, leaving
+ * logging off. */
+int Sh_LogSetEnabled(int on)
+{
+    extern int g_PsyX_GpuTimerWanted;
+    int        created;
+
+    if (!on)
+    {
+        if (g_ShDebugLog)
+        {
+            SH_DBG("[SH] logging turned off");
+            fflush(g_ShDebugLog);
+        }
+        g_ShDebugLog = NULL;
+        PsyX_Log_SetStream(NULL);
+        g_PsyX_GpuTimerWanted = 0;
+        return 1;
+    }
+
+    if (g_ShDebugLog)
+        return 1;
+
+    created = (s_ShLogFile == NULL);
+    if (created)
+    {
+        SH_DebugLogInit();
+        /* Its stdout fallback is for boot, where SH_DBG must not crash; here
+         * it means the file could not be made, so logging stays off. */
+        if (s_ShLogFile == NULL)
+        {
+            g_ShDebugLog = NULL;
+            return 0;
+        }
+    }
+
+    g_ShDebugLog = s_ShLogFile;
+    PsyX_Log_SetStream(g_ShDebugLog);
+    /* The [PERF] line's GPU time: only measured when there is a log to read it. */
+    g_PsyX_GpuTimerWanted = 1;
+    if (created)
+    {
+        SH_DBG("[SH] log opened from the quick menu");
+        Sh_LogSessionHeader();
+    }
+    else
+    {
+        SH_DBG("[SH] logging turned back on");
+    }
+    fflush(g_ShDebugLog);
+    return 1;
+}
+
 int main(int argc, char* argv[])
 {
     /* Log file is NOT opened until after config load. SH_DBG calls before
      * that point are silently no-ops (the macro short-circuits on a NULL
-     * handle). Avoids creating SilentHill.log when enable_debug_log=0. */
+     * handle). Avoids creating SilentHill.log when enable_debug_log=0.
+     * The relaunch hook is registered first so it runs last of all. */
+    atexit(PsyX_Backend_RelaunchAtExit);
     atexit(Sh_LogAtExitFlush);
     Sh_InstallCrashFilter();
 
@@ -720,6 +826,14 @@ int main(int argc, char* argv[])
     /* Load config file */
     PcConfig_Load("config.cfg");
     PcAudioConfig_Load("config.cfg");
+
+    /* The relaunch after a lost Vulkan/D3D11 device passes "-renderer gl";
+     * config.cfg itself is not rewritten, the user's choice stays theirs. */
+    if (s_RendererArg)
+    {
+        strncpy(g_PcConfig.renderer, s_RendererArg, sizeof(g_PcConfig.renderer) - 1);
+        g_PcConfig.renderer[sizeof(g_PcConfig.renderer) - 1] = '\0';
+    }
 
     /* After the config load, or the parsed skip_intros would clobber it.
      * map0_s00 is the compiled-in default, so a config still naming it counts as
@@ -741,19 +855,11 @@ int main(int argc, char* argv[])
         SH_DebugLogInit();
         SH_DBG("[SH] main() entered (log opened post-config)");
         {
-            /* Build identification — first thing to check in user logs.
-             * Generated fresh each build by cmake/gen_build_info.cmake. */
-            #include "sh_build_info.h"
-            SH_DBG("[SH] build " SH_BUILD_GIT_HASH " (" SH_BUILD_STAMP ")");
+            /* The [PERF] line's GPU time: only measured when there is a log to read it. */
+            extern int g_PsyX_GpuTimerWanted;
+            g_PsyX_GpuTimerWanted = 1;
         }
-        /* The user's actual settings, verbatim. Costs one pass over a small
-         * file at boot and removes the guesswork from every bug report. */
-        PcConfig_LogEffective("config.cfg");
-        /* One-line render-config fingerprint: these are the axes every remote
-         * corruption report gets bisected on — stop having to ask for the cfg. */
-        SH_DBG("[CONFIG] flashlight_mode=%d use_pgxp=%d resident_textures=%d global_chara_pool=%d",
-               g_PcConfig.flashlightMode, g_PcConfig.usePgxp,
-               g_PcConfig.residentTextures, g_PcConfig.globalCharaPool);
+        Sh_LogSessionHeader();
     }
 
     /* Scale the texture-pack memory budgets to the machine's RAM. The defaults
@@ -1032,13 +1138,41 @@ int main(int argc, char* argv[])
     /* Before PsyX_Initialise: the window is confined as soon as it is created. */
     g_cfg_confineCursor = g_PcConfig.confineCursor;
 
+    /* Prims that stay point-sampled under the Menus filter (PsyX_GPU.cpp). */
+    g_PsyX_TextGlyphTest = Pc_UnfilteredPrim;
+
     /* Before PsyX_Initialise too: it decides whether the window may be
      * multisampled (the native target is scaled onto it by a blit). */
     {
         extern int g_PcNativeRender;
+        extern float g_cfg_renderScale;
+        g_cfg_renderScale = g_PcConfig.renderScale;
+        {
+            extern int g_PsyX_FrameInterp, g_PsyX_FrameInterpTargetHz;
+            g_PsyX_FrameInterp         = g_PcConfig.frameInterp;
+            g_PsyX_FrameInterpTargetHz = g_PcConfig.frameInterpFps;
+        }
         g_PcNativeRender = g_PcConfig.nativeResolution;
         if (g_PcNativeRender)
             SH_LOG("Render: native PSX resolution, %dx%d window", windowWidth, windowHeight);
+    }
+
+    /* Before the pads open: over Bluetooth, SDL keeps DualShock 4 / DualSense in
+     * simple reports unless told otherwise, and those carry no touchpad (the
+     * puzzle cursor's trackpad) and no rumble. Steam flips them itself, which is
+     * why the touchpad only worked under Steam. Once on, the pad stays in this
+     * mode until power-cycled, which non-SDL DirectInput apps can't read. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
+
+    /* The texture pool array (hires_override.c): without it every pool row is a
+     * texture of its own and ends the draw call, which costs most where a draw
+     * is dear (ANGLE, WebGL, phone drivers). Read when the shaders are built,
+     * so before PsyX_Initialise. */
+    {
+        extern int g_PsxPoolArray;
+        g_PsxPoolArray = g_PcConfig.residentTextures ? 1 : 0;
+        SH_DBG("[POOLARRAY] %s", g_PsxPoolArray ? "wanted" : "off (resident_textures = 0)");
     }
 
     /* Initialize PsyCross (creates SDL2 window + OpenGL context) */
@@ -1046,6 +1180,16 @@ int main(int argc, char* argv[])
     PsyX_Initialise("Silent Hill", windowWidth, windowHeight, g_PcConfig.fullscreen);
 
     SH_LOG("PsyCross initialized. Window: %dx%d", windowWidth, windowHeight);
+
+    /* SDL starts text input with the window, which attaches the OS input
+     * method to it. A CJK IME in native mode then eats every key press (they
+     * arrive as VK_PROCESSKEY), so WASD and the rest never reach the keyboard
+     * state. Stopping it also turns off SDL_TEXTINPUT, which keeps SDL from
+     * re-attaching the IME on focus regain. The console turns text events back
+     * on for itself (dbg_overlay.c). */
+    SDL_StopTextInput();
+
+    PcConfig_SimpleAfterVideo();
 
     /* Needs the GL context, so it runs here rather than beside the system-RAM
      * clamp above. Same rule as that one: only ever lowers. */
@@ -1129,6 +1273,7 @@ int main(int argc, char* argv[])
      * rather than one excluding the other. texture_filter 3..6 is anisotropic,
      * where the value carries the tap count as well as the mode. */
     g_cfg_psxDither = g_PcConfig.dithering ? 1 : 0;
+    { extern int g_cfg_ditherResolution; g_cfg_ditherResolution = g_PcConfig.ditherResolution; }
     switch (g_PcConfig.textureFilter) {
     case 1:  g_cfg_textureFilter = 1; break;
     case 2:  g_cfg_textureFilter = 2; break;
@@ -1167,6 +1312,7 @@ int main(int argc, char* argv[])
      * perspective-correct projection via Projection3D + cache lookups.
      * (declared in PsyX/PsyX_public.h, defined in PsyX_render.cpp) */
     g_PsxUsePgxp = g_PcConfig.usePgxp ? 1 : 0;
+    g_PsyX_PgxpSnow = g_PcConfig.pgxpSnow ? 1 : 0;
     SH_LOG("PGXP: %s", g_PsxUsePgxp ? "ON (perspective-correct, WIP)" : "off (affine)");
 
     /* [ITEMDEPTH] one-shot item-model depth probe. Diagnostic only — the probe
@@ -1218,6 +1364,16 @@ int main(int argc, char* argv[])
     {
         Pc_FlashlightModeApply(g_PcConfig.flashlightMode, 0);
         SH_LOG("Flashlight mode: %s", Pc_FlashlightModeLabel(g_PcConfig.flashlightMode));
+    }
+
+    {
+        extern void Pc_PpLit_Apply(void);
+        Pc_PpLit_Apply();
+    }
+
+    {
+        extern void Pc_SkinChara_PreloadBuiltins(void);
+        Pc_SkinChara_PreloadBuiltins();
     }
 
     /* Select the backend before applying backend-specific controls. */
@@ -1305,6 +1461,7 @@ int main(int argc, char* argv[])
         extern float g_PsyX_FlashlightIntensityFps, g_PsyX_FlashlightSizeFps;
         g_PsyX_FlashlightIntensity = g_PcConfig.flashlightIntensity;
         g_cfg_postProcessIntensity = g_PcConfig.postProcessIntensity;
+        { extern float g_cfg_postProcessScale; g_cfg_postProcessScale = g_PcConfig.postProcessScale; }
         g_cfg_tonemapIntensity     = g_PcConfig.tonemapIntensity;
         /* Without this fog_strength only took effect once the options slider was
          * touched, because the slider writes g_PsyX_FogStrength directly and
@@ -1329,6 +1486,27 @@ int main(int argc, char* argv[])
              * the target, so this is safe to set before any GL work. */
             extern int g_PsyX_ShadowMapSize;
             g_PsyX_ShadowMapSize = g_PcConfig.shadowMapSize;
+        }
+        {
+            extern void Pc_Rt_ApplyConfig(void);
+            Pc_Rt_ApplyConfig();
+        }
+        /* The graphics driver builds the ray tracing shaders when the tracer
+         * starts, which can take several seconds the first time after an
+         * update. Better here, under a message, than as a freeze on the first
+         * frame of play. Nothing happens for a player with both settings off. */
+        if (g_PcConfig.rtShadows || g_PcConfig.rtReflections || g_PcConfig.rtAo)
+        {
+            extern void DbgOverlay_BootMessage(const char* line);
+            if (g_grActiveBackend == PSYX_BACKEND_GL)
+            {
+                DbgOverlay_BootMessage("Preparing ray tracing...");
+                GR_RtWarmUp();
+            }
+        }
+        {
+            extern void Pc_Rt_MaterialsLoad(void);
+            Pc_Rt_MaterialsLoad();
         }
         g_PsyX_FlashlightIntensityFps = g_PcConfig.flashlightIntensityFps;
         g_PsyX_FlashlightSizeFps      = g_PcConfig.flashlightSizeFps;
@@ -1400,6 +1578,7 @@ int main(int argc, char* argv[])
     /* Play-as character (config player_character): retargets Harry's
      * CHARA_FILE_INFOS row before the boot-time WorldGfx_HarryCharaLoad. */
     { extern void Pc_PlayAs_Init(void); Pc_PlayAs_Init(); }
+    { extern void Pc_CharaSelect_Init(void); Pc_CharaSelect_Init(); }
 
     CdInit();
 

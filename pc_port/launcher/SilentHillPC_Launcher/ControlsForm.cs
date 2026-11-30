@@ -96,16 +96,17 @@ public class ControlsForm : Form
         { "key_cross", "C" }, { "key_circle", "V" }, { "key_triangle", "Z" }, { "key_square", "X" },
         { "key_l1", "A" }, { "key_r1", "D" }, { "key_l2", "Right Shift" }, { "key_r2", "Left Shift" },
         { "key_l3", "NONE" }, { "key_r3", "NONE" }, { "key_start", "Return" }, { "key_select", "Space" },
+        { "key_start_2", "Escape" },
         { "key_quicksave", "F6" }, { "key_quickload", "F8" },
         { "key_quick_options", "F10" }, { "pad_quick_options", "NONE" },
         { "key_change_cam", "F9" }, { "pad_change_cam", "rightstick" },
         { "key_swap_shoulder", "Mouse3" }, { "key_console", "`" },
         { "key_gfx_cycle", "\\" }, { "key_gfx_prev", "[" }, { "key_gfx_next", "]" },
-        { "key_exit_game", "Escape" },
+        { "key_exit_game", "NONE" },
         { "key_reload", "R" }, { "key_reload_2", "NONE" },
         { "key_cycle_weapons", "NONE" }, { "key_quick_heal", "NONE" },
-        { "pad_reload", "NONE" }, { "pad_cycle_weapons", "NONE" }, { "pad_quick_heal", "NONE" },
-        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "NONE" },
+        { "pad_reload", "rightshoulder" }, { "pad_cycle_weapons", "NONE" }, { "pad_quick_heal", "NONE" },
+        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "leftshoulder" },
         { "key_rear_look", "NONE" }, { "pad_rear_look", "NONE" },
         { "pad_cross", "a" }, { "pad_circle", "b" }, { "pad_triangle", "y" }, { "pad_square", "x" },
         { "pad_l1", "leftshoulder" }, { "pad_r1", "rightshoulder" }, { "pad_l2", "lefttrigger" }, { "pad_r2", "righttrigger" },
@@ -123,7 +124,7 @@ public class ControlsForm : Form
         { "key_cross", "Mouse1" }, { "key_circle", "F" }, { "key_triangle", "Tab" }, { "key_square", "Left Shift" },
         { "key_l1", "A" }, { "key_r1", "D" }, { "key_l2", "NONE" }, { "key_r2", "Mouse2" },
         { "key_start", "Return" }, { "key_select", "Space" },
-        { "key_cross_2", "E" },
+        { "key_cross_2", "E" }, { "key_start_2", "Escape" },
         { "pad_cross", "righttrigger" }, { "pad_circle", "b" }, { "pad_triangle", "y" }, { "pad_square", "leftshoulder" },
         { "pad_l1", "NONE" }, { "pad_r1", "NONE" }, { "pad_l2", "NONE" }, { "pad_r2", "lefttrigger" },
         { "pad_start", "start" }, { "pad_select", "back" },
@@ -131,10 +132,10 @@ public class ControlsForm : Form
         // PC-only actions (alt-cam scheme) — default to the same as classic until rebound.
         { "key_change_cam", "F9" }, { "pad_change_cam", "rightstick" },
         { "key_reload", "R" }, { "key_reload_2", "NONE" },
-        { "pad_reload", "NONE" },
+        { "pad_reload", "rightshoulder" },
         { "key_cycle_weapons", "NONE" }, { "pad_cycle_weapons", "NONE" },
         { "key_quick_heal", "NONE" }, { "pad_quick_heal", "NONE" },
-        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "NONE" },
+        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "leftshoulder" },
         { "key_rear_look", "NONE" }, { "pad_rear_look", "NONE" },
     };
 
@@ -451,7 +452,7 @@ public class ControlsForm : Form
         tips.SetToolTip(inputs["key_gfx_next"], Loc.T("Raises the selected effect's intensity (hold to repeat)."));
 
         // Exit Game — quits at the title/main menu, warm-reboots to the title
-        // otherwise. Default Esc; unbind with Del/Backspace/Esc like any other bind.
+        // otherwise. Default Esc; unbind with Del/Backspace like any other bind.
         int exitGameY = gfxCycleY + rowH * 3;
         AddKeyRow("Exit Game", "key_exit_game", colKbX, exitGameY, labelW, inputW, false);
         tips.SetToolTip(inputs["key_exit_game"], Loc.T("Quits to desktop at the title/main menu; restarts to the title during play. Unbind to disable."));
@@ -937,8 +938,7 @@ public class ControlsForm : Form
     private void KeyBox_Enter(object sender, EventArgs e)
     {
         TextBox tb = (TextBox)sender;
-        tb.Tag = tb.Text;            // remember current value
-        tb.Text = ListenPrompt;
+        tb.Text = ListenPrompt;      // the value itself stays in Tag
         tb.BackColor = Listening;
         // The click that focuses a box must not also bind as Mouse1.
         ignoreNextMouseBind = true;
@@ -948,7 +948,7 @@ public class ControlsForm : Form
     {
         TextBox tb = (TextBox)sender;
         if (tb.Text == ListenPrompt && tb.Tag != null)
-            tb.Text = (string)tb.Tag; // left without pressing a key -> restore
+            tb.Text = KeyLabel((string)tb.Tag); // left without pressing a key -> restore
         tb.BackColor = PanelBack;
         ignoreNextMouseBind = false;
     }
@@ -966,8 +966,9 @@ public class ControlsForm : Form
 
         TextBox tb = (TextBox)sender;
 
-        // Esc / Backspace / Del clears the binding rather than binding that key.
-        if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete)
+        // Backspace / Del clears the binding rather than binding that key.
+        // Escape is bound like any other: it is the default second Pause key.
+        if (e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete)
         {
             tb.Text = "NONE";
             tb.Tag = "NONE";
@@ -975,11 +976,10 @@ public class ControlsForm : Form
             return;
         }
 
-        Keys kc = ResolveSidedModifier(e.KeyCode);
-        string name;
-        if (KeyToSdl.TryGetValue(kc, out name))
+        string name = CaptureName(ResolveSidedModifier(e.KeyCode));
+        if (name != null)
         {
-            tb.Text = name;
+            tb.Text = KeyLabel(name);
             tb.Tag = name;          // so Leave keeps it
             ActiveControl = null;   // commit + stop listening
         }
@@ -1057,6 +1057,74 @@ public class ControlsForm : Form
         return k;
     }
 
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+    private const uint MAPVK_VK_TO_VSC  = 0;
+    private const uint MAPVK_VSC_TO_VK  = 1;
+    private const uint MAPVK_VK_TO_CHAR = 2;
+
+    // SDL scancode names are US-layout key positions, so a config means the same
+    // physical keys on every layout. The Keys value follows the key's label
+    // instead: on QWERTZ the key labelled Y is Keys.Y but scancode "Z" to the
+    // game. Keys whose label moves with the layout are therefore captured by
+    // their PC scancode and shown by their label on the active layout.
+    private static readonly Dictionary<uint, string> ScanToSdl = BuildScanMap();
+    private static readonly Dictionary<string, uint> SdlToScan = BuildSdlToScan();
+
+    private static Dictionary<uint, string> BuildScanMap()
+    {
+        var m = new Dictionary<uint, string>();
+        AddScanRow(m, 0x02, "1234567890-=");
+        AddScanRow(m, 0x10, "QWERTYUIOP[]");
+        AddScanRow(m, 0x1E, "ASDFGHJKL;'`");
+        AddScanRow(m, 0x2C, "ZXCVBNM,./");
+        m[0x2B] = "\\";
+        return m;
+    }
+
+    private static void AddScanRow(Dictionary<uint, string> m, uint first, string keys)
+    {
+        for (int i = 0; i < keys.Length; i++)
+            m[first + (uint)i] = keys[i].ToString();
+    }
+
+    private static Dictionary<string, uint> BuildSdlToScan()
+    {
+        var m = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in ScanToSdl)
+            m[kv.Value] = kv.Key;
+        return m;
+    }
+
+    // Letters, top-row digits and the OEM punctuation keys. The gate matters:
+    // keypad / shares scancode 0x35 with / and would otherwise capture as it.
+    private static bool IsLayoutKey(Keys k)
+    {
+        int vk = (int)k;
+        return (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') ||
+               (vk >= 0xBA && vk <= 0xC0) || (vk >= 0xDB && vk <= 0xDF);
+    }
+
+    private static string CaptureName(Keys k)
+    {
+        string name;
+        if (IsLayoutKey(k) && ScanToSdl.TryGetValue(MapVirtualKey((uint)k, MAPVK_VK_TO_VSC), out name))
+            return name;
+        return KeyToSdl.TryGetValue(k, out name) ? name : null;
+    }
+
+    private static string KeyLabel(string name)
+    {
+        uint sc;
+        if (string.IsNullOrEmpty(name) || !SdlToScan.TryGetValue(name, out sc))
+            return name;
+        uint vk = MapVirtualKey(sc, MAPVK_VSC_TO_VK);
+        // The top bit flags a dead key; its character is still the label.
+        uint ch = (vk != 0) ? (MapVirtualKey(vk, MAPVK_VK_TO_CHAR) & 0x7FFFFFFF) : 0;
+        return (ch > ' ') ? char.ToUpperInvariant((char)ch).ToString() : name;
+    }
+
     // --- Load / save ----------------------------------------------------
 
     private void AddStyle(string id, string label)
@@ -1131,11 +1199,15 @@ public class ControlsForm : Form
     private static void SetControlValue(Control c, string val, string fallback)
     {
         TextBox tb = c as TextBox;
-        if (tb != null) { tb.Text = val; tb.Tag = val; return; }
+        if (tb != null) { tb.Text = KeyLabel(val); tb.Tag = val; return; }
         ComboBox cb = c as ComboBox;
         if (cb != null)
         {
             int idx = cb.Items.IndexOf(val);
+            // A value this list does not offer (set in game or by hand) is kept
+            // rather than replaced by the first entry on the next Save.
+            if (idx < 0 && !string.IsNullOrEmpty(val) && val != "NONE")
+                idx = cb.Items.Add(val);
             if (idx < 0) idx = cb.Items.IndexOf(fallback);
             cb.SelectedIndex = idx >= 0 ? idx : 0;
         }
@@ -1146,7 +1218,8 @@ public class ControlsForm : Form
         TextBox tb = c as TextBox;
         if (tb != null)
         {
-            string v = (tb.Text == ListenPrompt) ? (tb.Tag as string ?? "") : tb.Text.Trim();
+            // Tag holds the saved name; Text is its label on the active layout.
+            string v = (tb.Tag as string ?? "").Trim();
             return v.Length == 0 ? "NONE" : v;
         }
         ComboBox cb = c as ComboBox;
@@ -1157,6 +1230,10 @@ public class ControlsForm : Form
 
     private void LoadValues()
     {
+        // The game's in-game Controls panel writes config.cfg too; show what is on
+        // disk now, not the launcher's startup snapshot.
+        config.RefreshFromDisk();
+
         // Per-scheme binds: classic from the base key, altcam from base + "_altcam".
         foreach (string key in SchemeKeys)
         {
@@ -1174,9 +1251,14 @@ public class ControlsForm : Form
             SetControlValue(kv.Value, config.Get(kv.Key, def), def);
         }
 
-        activeScheme = 0;
-        chkAltCamControls.Checked = false;
-        PopulateUiFromScheme(0);
+        // Open on the scheme the game will actually use: with any alternate
+        // camera style the classic binds are not used at all, menus included, so
+        // editing them (the old fixed default page) looked like the launcher not
+        // saving.
+        activeScheme = config.Get("control_style", "classic") != "classic" ? 1 : 0;
+        chkAltCamControls.Checked = activeScheme == 1;
+        foreach (Control c in rearLookControls) c.Enabled = activeScheme == 1;
+        PopulateUiFromScheme(activeScheme);
 
         PopulateControlStyles();
 

@@ -4,6 +4,7 @@
 #include "sh_log.h"
 #include "main/fileinfo.h"   /* g_FileXaLoc[] — XA file disc-sector offsets */
 #include "pc_config.h"       /* g_PcConfig.cutsceneLineGapMs */
+#include "pc_lipsync.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,23 +30,18 @@ static Uint32 s_xaPrevFireMs  = 0;
  * signal until the PSX watchdog moment (play start + (length+32)/60 s). */
 static Uint32 s_xaPadEndMs = 0;
 
-/* PSX CD-seek inter-line gap. The pause between cutscene voice lines came from
- * BOTH the authored ~J page timers (tuned longer than the voice) AND the CD
- * seek to the next clip. PC honors the ~J timers but loads instantly, so lines
- * whose ~J timer ~= the voice length run together ("talking over each other").
- * Hold the voiced page-advance an extra g_PcConfig.cutsceneLineGapMs past the
- * REAL audio end — set at Play (audio-end estimate + gap). Consumed only by the
- * cutscene page-advance gate (map_msg_display.c pcVoiceHold), and only as a
- * MINIMUM there (the page still requires mapMsgTimer==0), so a line that already
- * has an authored gap >= this is untouched — it does NOT reintroduce the
- * d9a34e548 blanket-pad Flauros desync (that pad extended EVERY line). */
-static Uint32 s_xaVoiceGapEndMs = 0;
-
-int PcSoftwareXa_VoiceGapHold(void)
-{
-    return g_PcConfig.cutsceneLineGapMs > 0 && s_xaVoiceGapEndMs != 0 &&
-           SDL_GetTicks() < s_xaVoiceGapEndMs;
-}
+/* The console's wait before a voice line: its stop and play tasks and the
+ * drive's seek took about a second, and the line's page
+ * stayed blank with its timer stopped until the drive was told to read. The
+ * PC loads at once, which is the "pauses between lines are gone" report.
+ * xa_seek_model.c replays that wait: the page is held by Gfx_MapMsg_Draw
+ * through Pc_XaSeek_PageGate, and the first sound is held here until the
+ * moment the console's first sector would have arrived, a few frames after
+ * the page. Loose voice files have no disc position and keep the flat
+ * cutscene_line_gap_ms. (An earlier end-of-line hold padded every page
+ * instead, on top of timers that already allowed for the voice, and drifted
+ * tightly timed scenes.) */
+static Uint32 s_xaSeekEndMs = 0;
 
 /* Console-freeze hold: the console zeroes game dt but host audio kept playing,
  * running the voice ahead of the frozen scene. While held, the source is
@@ -190,6 +186,8 @@ static void XaOverride_Free(void)
 extern float g_PcXaVolume;
 
 /* Start playing s_ovPcm; returns its length in ms. */
+static uint32_t StartFilePcm(unsigned char* pcm, uint32_t bytes, int rate, int stereo, int lineGap);
+
 static uint32_t StartPcm(uint16_t xaIdx, int rate, int stereo)
 {
     const uint32_t chunkBytes = XA_SECTORS_PER_BUFFER * XA_SAMPLES_PER_SECTOR * sizeof(int16_t);
@@ -367,6 +365,7 @@ static uint32_t CalculateSectorsFromDuration(uint32_t vyncFrames, int sampleRate
 
 // Initialize playback for a specific XA index
 void PcSoftwareXa_Play(uint16_t xaIdx) {
+    XaSide_Stop();
     /* Every rejection must clear the streaming-state flags:
      * Sd_XaAudioPlayTaskAdd sets xaAudioIdx_4/D_800C37DC BEFORE the task
      * pool reaches us, so bailing without the signal leaves
@@ -414,7 +413,8 @@ void PcSoftwareXa_Play(uint16_t xaIdx) {
             nowMs = SDL_GetTicks();
             /* Authored pad keeps the scene's rhythm; the gap covers the longer take. */
             s_xaPadEndMs      = nowMs + (((uint32_t)item->audioLength_8_bits + 32u) * 1000u) / 60u;
-            s_xaVoiceGapEndMs = nowMs + (wavMs > origMs ? wavMs : origMs) + (uint32_t)g_PcConfig.cutsceneLineGapMs;
+            s_xaSeekEndMs     = Pc_XaSeek_LineDelayMs();
+            if (s_xaSeekEndMs) s_xaSeekEndMs += nowMs;
             SH_DBG("[XA] override xa_%04u.wav %s %dHz %ums (authored %ums)",
                    (unsigned)xaIdx, ovStereo ? "stereo" : "mono", ovRate, wavMs, origMs);
             return;
@@ -469,10 +469,8 @@ void PcSoftwareXa_Play(uint16_t xaIdx) {
         s_xaPrevFireMs  = nowMs;
         s_xaPlayStartMs = nowMs;
         s_xaPadEndMs    = nowMs + (((uint32_t)item->audioLength_8_bits + 32u) * 1000u) / 60u;
-        /* Real audio end (sample-accurate expMs) + the configured inter-line gap;
-         * the cutscene page-advance holds until here so the next line's voice
-         * doesn't fire back-to-back. */
-        s_xaVoiceGapEndMs = nowMs + expMs + (uint32_t)g_PcConfig.cutsceneLineGapMs;
+        s_xaSeekEndMs   = Pc_XaSeek_LineDelayMs();
+        if (s_xaSeekEndMs) s_xaSeekEndMs += nowMs;
     }
     SH_DBG("[XA] Play xaIdx=%u file=%u sector=%u sectors=%u %s %dHz filter=(%u,%u)",
            xaIdx, fileIdx, (uint32_t)item->sector_4_bits, numSectors,
@@ -509,7 +507,9 @@ void PcSoftwareXa_Stop(void) {
     PsyX_AudioResetXa();
 
     g_XaPlayer.isPlaying = 0;
+    Pc_Lip_Stop();
     XaOverride_Free();
+    XaSide_Stop();
     /* Clear all the streaming-state flags that Sd_AudioStreamingCheck consults.
      * Skip when this Stop is the queued-Stop-before-Play in Sd_XaAudioPlayTaskAdd:
      * in that case Sd_TaskPoolExecute case 2 already preserves xaAudioIdx_4
@@ -523,6 +523,17 @@ void PcSoftwareXa_PlayWithParams(uint16_t xaIdx, uint16_t fileIdx, uint32_t sect
     (void)sectorOffset;
     (void)numSectors;
     PcSoftwareXa_Play(xaIdx);
+}
+
+static int PushFrames(const int16_t* pcm, int frames, int channels) {
+    static int16_t s_mixBuf[XA_SECTORS_PER_BUFFER * XA_SAMPLES_PER_SECTOR];
+    uint32_t mixed = XaSide_Mix(pcm, s_mixBuf, (uint32_t)frames, channels);
+    if (!PsyX_AudioPushXaFrames(mixed ? s_mixBuf : pcm, (uint32_t)frames,
+                                (uint32_t)g_XaPlayer.sampleRate, (uint32_t)channels)) {
+        return 0;
+    }
+    XaSide_Advance(mixed);
+    return 1;
 }
 
 /* Decode up to XA_SECTORS_PER_BUFFER matching sectors and queue them into the
@@ -542,10 +553,10 @@ static int FillAndQueueOne(void) {
         }
         memcpy(g_XaPlayer.pcmBuffer, s_ovPcm + s_ovPos, n);
         frames = (int)(n / (uint32_t)(channels * 2));
-        if (!PsyX_AudioPushXaFrames(g_XaPlayer.pcmBuffer, (uint32_t)frames,
-                                    (uint32_t)g_XaPlayer.sampleRate, (uint32_t)channels)) {
+        if (!PushFrames(g_XaPlayer.pcmBuffer, frames, channels)) {
             return 0;
         }
+        Pc_Lip_Feed(g_XaPlayer.xaIdx, g_XaPlayer.pcmBuffer, frames, g_XaPlayer.sampleRate, channels);
         s_ovPos += n;
         g_XaPlayer.remainingSectors = (s_ovPos >= s_ovBytes) ? 0 : g_XaPlayer.remainingSectors - 1;
         return frames;
@@ -593,16 +604,26 @@ static int FillAndQueueOne(void) {
 
     int channels = g_XaPlayer.isStereo ? 2 : 1;
     int frames = totalSamples / channels;
-    if (!PsyX_AudioPushXaFrames(g_XaPlayer.pcmBuffer, (uint32_t)frames,
-                                (uint32_t)g_XaPlayer.sampleRate, (uint32_t)channels)) {
+    if (!PushFrames(g_XaPlayer.pcmBuffer, frames, channels)) {
         return 0;
     }
+    Pc_Lip_Feed(g_XaPlayer.xaIdx, g_XaPlayer.pcmBuffer, frames, g_XaPlayer.sampleRate, channels);
     return frames;
 }
 
 void PcSoftwareXa_Update(void) {
     if (s_xaPauseHold) return;
     if (!g_XaPlayer.isPlaying) return;
+
+    if (s_xaSeekEndMs != 0) {
+        Uint32 nowMs = SDL_GetTicks();
+        if ((Sint32)(nowMs - s_xaSeekEndMs) < 0) return;
+        /* The seek is over: the clocks were stamped at Play, so move them
+         * to the real start of audio. */
+        s_xaPadEndMs   += nowMs - s_xaPlayStartMs;
+        s_xaPlayStartMs = nowMs;
+        s_xaSeekEndMs   = 0;
+    }
 
     while (g_XaPlayer.remainingSectors > 0 &&
            PsyX_AudioGetQueuedXaFrames() < XA_QUEUE_TARGET_FRAMES) {
@@ -629,8 +650,20 @@ void PcSoftwareXa_Update(void) {
         SsSetSerialAttr(0, 0, 0);
     }
     g_XaPlayer.isPlaying = 0;
+    Pc_Lip_Stop();
     XaOverride_Free();
     Xa_SignalPlaybackFinished();
+
+    /* A text-box file mixed into this line outlasted it: the rest plays on its own. */
+    {
+        unsigned char* pcm;
+        uint32_t       bytes;
+        int            rate, stereo;
+        if (XaSide_TakeRest(&pcm, &bytes, &rate, &stereo)) {
+            StartFilePcm(pcm, bytes, rate, stereo, 0);
+            SH_DBG("[XA] mixed file continues alone after xaIdx line ended");
+        }
+    }
 }
 
 /* True only while the voice is ACTUALLY producing audio — the true-drain
@@ -669,6 +702,7 @@ void PcSoftwareXa_SetPauseHold(int hold) {
     if (hold) {
         s_xaPauseStartMs = SDL_GetTicks();
         PsyX_AudioSetXaPaused(1);
+        Pc_Lip_Hold(1);
     } else {
         Uint32 heldMs = SDL_GetTicks() - s_xaPauseStartMs;
 
@@ -678,8 +712,9 @@ void PcSoftwareXa_SetPauseHold(int hold) {
         s_xaPadEndMs    += heldMs;
         s_xaPlayStartMs += heldMs;
         s_xaPrevFireMs  += heldMs;
-        s_xaVoiceGapEndMs += heldMs;
+        if (s_xaSeekEndMs != 0) s_xaSeekEndMs += heldMs;
         PsyX_AudioSetXaPaused(0);
+        Pc_Lip_Hold(0);
     }
 }
 
@@ -700,27 +735,12 @@ void PcSoftwareXa_SetMasterVolume(float v) {
     PsyX_AudioSetXaMasterGain((double)v);
 }
 
-int PcSoftwareXa_PlayFile(const char* path)
+/* Takes ownership of pcm. */
+static uint32_t StartFilePcm(unsigned char* pcm, uint32_t bytes, int rate, int stereo, int lineGap)
 {
-    unsigned char* pcm;
-    uint32_t       bytes, wavMs;
-    int            rate = 0, stereo = 0;
-    FILE*          probe;
-    Uint32         nowMs;
+    uint32_t wavMs;
+    Uint32   nowMs;
 
-    if (!g_PcConfig.allowLooseFiles) return 0;
-    /* A disc line still producing audio keeps the output; its pad tail (audio
-     * drained, finish signal pending) may be cut so the file can start. */
-    if (g_XaPlayer.isPlaying && g_XaPlayer.xaIdx != XA_FILE_IDX && PcSoftwareXa_IsVoiceAudioDraining()) return 0;
-    /* Existence check before Stop: a missing file must not cut a pad tail. */
-    probe = fopen(path, "rb");
-    if (!probe) return 0;
-    fclose(probe);
-
-    if (g_XaPlayer.isPlaying) {
-        PcSoftwareXa_Stop();
-    }
-    if (!XaWav_Load(path, &pcm, &bytes, &rate, &stereo)) return 0;
     XaOverride_Free();
     s_ovPcm    = pcm;
     s_ovBytes  = bytes;
@@ -729,17 +749,52 @@ int PcSoftwareXa_PlayFile(const char* path)
     wavMs = StartPcm(XA_FILE_IDX, rate, stereo);
     nowMs = SDL_GetTicks();
     s_xaPadEndMs      = nowMs + wavMs;
-    s_xaVoiceGapEndMs = nowMs + wavMs + (uint32_t)g_PcConfig.cutsceneLineGapMs;
+    s_xaSeekEndMs     = (lineGap && g_PcConfig.cutsceneLineGapMs > 0) ? nowMs + (Uint32)g_PcConfig.cutsceneLineGapMs : 0;
     /* The SPU mixes its CD input only while the serial attribute is on; the
      * game's XA task switches it on after every Play and off after every Stop
      * (sd_call.c), and this file plays outside that task. */
     SsSetSerialAttr(0, 0, 1);
+    return wavMs;
+}
+
+int PcSoftwareXa_PlayFile(const char* path)
+{
+    unsigned char* pcm;
+    uint32_t       bytes, wavMs;
+    int            rate = 0, stereo = 0;
+    FILE*          probe;
+
+    if (!g_PcConfig.allowLooseFiles) return 0;
+    /* Existence check before Stop: a missing file must not cut a pad tail. */
+    probe = fopen(path, "rb");
+    if (!probe) return 0;
+    fclose(probe);
+
+    /* A disc line still producing audio keeps playing (the box can sit over
+     * the tail of a longer stream) and the file is mixed into it; its pad
+     * tail (audio drained, finish signal pending) may be cut instead. */
+    if (g_XaPlayer.isPlaying && g_XaPlayer.xaIdx != XA_FILE_IDX && PcSoftwareXa_IsVoiceAudioDraining()) {
+        return XaSide_Start(path, g_XaPlayer.sampleRate, g_XaPlayer.isStereo);
+    }
+
+    if (g_XaPlayer.isPlaying) {
+        PcSoftwareXa_Stop();
+    }
+    if (!XaWav_Load(path, &pcm, &bytes, &rate, &stereo)) return 0;
+    wavMs = StartFilePcm(pcm, bytes, rate, stereo, 1);
     SH_DBG("[XA] file %s %s %dHz %ums", path, stereo ? "stereo" : "mono", rate, wavMs);
     return 1;
 }
 
+int PcSoftwareXa_FileAudible(void)
+{
+    if (XaSide_Active()) return 1;
+    return g_XaPlayer.xaIdx == XA_FILE_IDX && PcSoftwareXa_IsVoiceAudioDraining();
+}
+
 void PcSoftwareXa_StopFile(void)
 {
+    XaSide_Stop();
     if (g_XaPlayer.isPlaying && g_XaPlayer.xaIdx == XA_FILE_IDX) {
         SsSetSerialAttr(0, 0, 0);
         PcSoftwareXa_Stop();

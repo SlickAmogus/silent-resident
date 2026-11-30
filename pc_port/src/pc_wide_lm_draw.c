@@ -29,6 +29,10 @@
 
 #include "pc_config.h"
 #include "pc_wide_lm.h"
+
+extern int  g_PsxActorDepth;
+extern void PsyX_SetNextPrimSzActor(unsigned short s0, unsigned short s1, unsigned short s2,
+                                    unsigned short s3, int n);
 #include "sh_log.h"
 
 /* Writable view of g_WorldEnvWork. The drawer sets field_14C exactly as the
@@ -49,8 +53,12 @@ extern int PsyX_PGXP_QuadBackface(const void* a, const void* b, const void* c, c
 /* ---- Macros cloned verbatim from func_8005AC50's file-local set
  *      (bodyprog_80055028.c). They are not exported in any header. ---- */
 
-/* Emit far-distance cap (:32 PC form). */
-#define WIDE_FOG_FAR_DIST() (g_PcConfig.disableCulling ? 0x7FFFFFFF : g_WorldEnvWork.fog.farDistance)
+/* Emit far-distance cap (:32 PC form). Same rule as FOG_FAR_DIST there: the
+ * plane is only lifted below fog strength 1, where fog never covers it. */
+extern float g_PsyX_FogStrength;
+/* Not gated on disable_culling: with culling on, full town rendering drew its
+ * far chunks past a gap the stock fog distance cut out of the near ones. */
+#define WIDE_FOG_FAR_DIST() (Pc_WorldVisCap(g_WorldEnvWork.fog.farDistance))
 /* Fog maps cull on the NEAREST vertex, not the average, so the drawn part of a
  * model always ends beyond full fog (see PC_FACE_CULL_DEPTH in bodyprog_80055028.c). */
 #define WIDE_FOG_CULL_DEPTH(avgz, minz) \
@@ -331,6 +339,8 @@ static int Pc_WideLm_Emit(const s_WideMesh* mesh, s_GteScratchData2* env, GsOT_T
 
             setlen(poly.gt3, 9);
             WIDE_CLAMP_OT_DEPTH(depth, arg2);
+            if (g_PsxActorDepth)
+                PsyX_SetNextPrimSzActor(z[c0], z[c1], z[c2], z[c2], 3);
             addPrim(&ot[(depth >> arg2) >> 2], poly.gt3); /* :4177 */
             poly.gt3++;
         }
@@ -399,6 +409,8 @@ static int Pc_WideLm_Emit(const s_WideMesh* mesh, s_GteScratchData2* env, GsOT_T
 
             setlen(poly.gt4, 12);
             WIDE_CLAMP_OT_DEPTH(depth, arg2);
+            if (g_PsxActorDepth)
+                PsyX_SetNextPrimSzActor(z[c0], z[c1], z[c2], z[c3], 4);
             addPrim(&ot[(depth >> arg2) >> 2], poly.gt4); /* :4280 */
             poly.gt4++;
         }

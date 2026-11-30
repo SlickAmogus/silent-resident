@@ -12,6 +12,7 @@
 #include "pc_kanji.h"      /* NTSC-J SJIS glyph atlas. */
 #include "main/fileinfo.h" /* g_GameRegion */
 #include "pc_config.h"     /* g_PcConfig.textSize */
+#include "lang_ar.h"       /* Arabic discs: the USA patch draws right to left. */
 
 #include <string.h>
 
@@ -47,22 +48,35 @@ static s32 g_Strings2dLayerIdx = 6;
 static s32         s_MsgScale = Q12(1.0f);
 static s32         s_MsgAnchorY;
 
-/* One scaled message glyph. The layout is still computed at 1x; each glyph is
- * then mapped about (0, s_MsgAnchorY), which scales its size, the advance and
- * the line spacing together. A SPRT draws texels 1:1 and cannot be resized, so
- * the low-res path draws a POLY_FT4 as well, from the same packet cursor its
+/* Gfx_StringDraw size (Pc_StringScaleSet): Q12 factor applied about the
+ * string's start position. 1.0 leaves every glyph on the original path. */
+static s32 s_PcStringScale = Q12(1.0f);
+
+s32 Pc_StringScaleGet(void)
+{
+    return s_PcStringScale;
+}
+
+void Pc_StringScaleSet(s32 scale)
+{
+    s_PcStringScale = scale;
+}
+
+/* One scaled glyph. The layout is still computed at 1x; each glyph is then
+ * mapped about (ax, ay), which scales its size, the advance and the line
+ * spacing together. A SPRT draws texels 1:1 and cannot be resized, so the
+ * low-res path draws a POLY_FT4 as well, from the same packet cursor its
  * SPRTs would have used. Its UVs match the high-res FT4 the game already emits. */
-static void Pc_MsgGlyphQuad(GsOT* ot, PACKET** lowResPacket, s32 x, s32 y,
-                            u32 u, u32 v, u32 clut, u32 page, u32 color)
+static void Pc_ScaledGlyphQuad(GsOT* ot, PACKET** lowResPacket, s32 ax, s32 ay, s32 scale,
+                               s32 x, s32 y, u32 u, u32 v, u32 clut, u32 page, u32 color)
 {
     bool      hiRes = g_SysWork.enableHighResGlyphs;
     POLY_FT4* poly  = (POLY_FT4*)(hiRes ? GsOUT_PACKET_P : *lowResPacket);
     s32       yMul  = hiRes ? 2 : 1;
-    s32       ay    = s_MsgAnchorY * yMul;
-    s32       x0    = (x * s_MsgScale) >> 12;
-    s32       y0    = ay + (((y * yMul) - ay) * s_MsgScale >> 12);
-    s32       w     = (FONT_12X16_GLYPH_SIZE_X * s_MsgScale) >> 12;
-    s32       h     = ((hiRes ? g_FontLayout->hiResGlyphBottom : 15) * s_MsgScale) >> 12;
+    s32       x0    = ax + (((x - ax) * scale) >> 12);
+    s32       y0    = (ay * yMul) + (((y - ay) * yMul * scale) >> 12);
+    s32       w     = (FONT_12X16_GLYPH_SIZE_X * scale) >> 12;
+    s32       h     = ((hiRes ? g_FontLayout->hiResGlyphBottom : 15) * scale) >> 12;
 
     setPolyFT4(poly);
     setRGB0(poly, (s8)color, (s8)(color >> 8), (s8)(color >> 16));
@@ -78,6 +92,13 @@ static void Pc_MsgGlyphQuad(GsOT* ot, PACKET** lowResPacket, s32 x, s32 y,
         GsOUT_PACKET_P = (PACKET*)poly + sizeof(POLY_FT4);
     else
         *lowResPacket = (PACKET*)poly + sizeof(POLY_FT4);
+}
+
+/* Message glyphs are laid out about x = 0 (lines are centred there). */
+static void Pc_MsgGlyphQuad(GsOT* ot, PACKET** lowResPacket, s32 x, s32 y,
+                            u32 u, u32 v, u32 clut, u32 page, u32 color)
+{
+    Pc_ScaledGlyphQuad(ot, lowResPacket, 0, s_MsgAnchorY, s_MsgScale, x, y, u, v, clut, page, color);
 }
 
 /* DISABLED, and it must stay disabled until the exemption can name primitives
@@ -260,6 +281,67 @@ void Gfx_StringSetPosition(s32 x, s32 y) // 0x8004A87C
     #undef OFFSET_Y
 }
 
+#ifdef SH_PC_PORT
+/* Map-message line starts. Retail centres a line by starting half its width
+ * LEFT of centre and drawing rightward; the USA Arabic patch starts half its
+ * width RIGHT of centre and draws leftward, and its ~T margin is +120. */
+#define PC_MSG_START(width) (Pc_ArRtl() ? ((width) >> 1) : -((width) >> 1))
+#define PC_MSG_TAB_X        (Pc_ArRtl() ? 120 : -120)
+
+/* String space, as g_StringPosition; empty when x1 <= x0. */
+static s32 s_PcClipX0;
+static s32 s_PcClipX1;
+
+void Gfx_PcStringSetClipX(s32 x0, s32 x1)
+{
+    s_PcClipX0 = x0 - SCREEN_POSITION_X(50.0f);
+    s_PcClipX1 = x1 - SCREEN_POSITION_X(50.0f);
+}
+
+/* False when the 12 px glyph cell at posX lies wholly outside the window. */
+static bool Pc_GlyphClip(s32 posX, s32* cutL, s32* cutR)
+{
+    *cutL = 0;
+    *cutR = 0;
+    if (s_PcClipX1 <= s_PcClipX0)
+    {
+        return true;
+    }
+    if (posX + FONT_12X16_GLYPH_SIZE_X <= s_PcClipX0 || posX >= s_PcClipX1)
+    {
+        return false;
+    }
+    if (posX < s_PcClipX0)
+    {
+        *cutL = s_PcClipX0 - posX;
+    }
+    if (posX + FONT_12X16_GLYPH_SIZE_X > s_PcClipX1)
+    {
+        *cutR = posX + FONT_12X16_GLYPH_SIZE_X - s_PcClipX1;
+    }
+    return true;
+}
+
+static void Pc_GlyphClipPoly(POLY_FT4* poly, s32 cutL, s32 cutR)
+{
+    poly->x0 += cutL;
+    poly->x1 += cutL;
+    poly->u0 += cutL;
+    poly->u1 += cutL;
+    poly->x2 -= cutR;
+    poly->x3 -= cutR;
+    poly->u2 -= cutR;
+    poly->u3 -= cutR;
+}
+
+static void Pc_GlyphClipSprt(SPRT* sprt, s32 cutL, s32 cutR)
+{
+    sprt->x0 += cutL;
+    sprt->u0 += cutL;
+    sprt->w  -= cutL + cutR;
+}
+#endif
+
 void Gfx_Strings2dLayerIdxSet(s32 idx) // 0x8004A8C0
 {
     g_Strings2dLayerIdx = idx;
@@ -302,17 +384,34 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
     DR_TPAGE* tPage;
     POLY_FT4* glyphPoly;
     SPRT*     glyphSprt;
+#ifdef SH_PC_PORT
+    s32       cutL;
+    s32       cutR;
+    s32       posX0;
+    s32       posY0;
+    bool      rtl;
+    GsOT*     otMark;
+#endif
 
     // Create local argument copies.
 #ifdef SH_PC_PORT
     /* Menu-translation chokepoint: every menu/UI string funnels through this
      * function, so a single exact-match lookup localizes them all (misses —
      * item text, digits, US discs — return the input untouched). */
-    strCpy  = (u8*)Pc_LangMenuText(str);
+    strCpy  = g_PcLangMenuVerbatim ? (u8*)str : (u8*)Pc_LangMenuText(str);
 #else
     strCpy  = str;
 #endif
     sizeCpy = strLength;
+#ifdef SH_PC_PORT
+    /* Call sites pass a glyph budget sized for their English literal (5 for
+     * the save screen's Data/Save/Time, 10 for inventory labels). An Arabic
+     * translation is its own complete string and longer: draw it to its NUL. */
+    if (Pc_ArActive() && strCpy != (u8*)str)
+    {
+        sizeCpy = 0x7FFF;
+    }
+#endif
 
     packet = NULL;
     result = false;
@@ -320,9 +419,22 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
     // Set base screen position.
     posX = g_StringPosition.vx;
     posY = g_StringPosition.vy;
+#ifdef SH_PC_PORT
+    posX0 = posX;
+    posY0 = posY;
+#endif
 
     glyphColor = STRING_COLORS[g_StringColorId];
     ot         = &g_OtTags0[g_ActiveBufferIdx][g_Strings2dLayerIdx];
+#ifdef SH_PC_PORT
+    /* The USA Arabic patch rewrote this drawer to walk leftward from the start
+     * position (each glyph steps back by its advance, then draws), dropped the
+     * `!`/`&` cell remaps (those cells are letters there) and the wide space,
+     * and queues its four combining marks one OT slot later so they land on
+     * the letter instead of under it. */
+    rtl    = Pc_ArRtl();
+    otMark = &g_OtTags0[g_ActiveBufferIdx][g_Strings2dLayerIdx + 1];
+#endif
 
     if (!g_SysWork.enableHighResGlyphs)
     {
@@ -337,6 +449,12 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
         // TODO: Try refactoring into switch.
 
         // Convert literal `!` and `&` into `char`s mappable to representative atlas glyphs.
+#ifdef SH_PC_PORT
+        if (rtl)
+        {
+        }
+        else
+#endif
         if (charCode == '!')
         {
             charCode = '\\';
@@ -349,10 +467,18 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
         // Space.
         if (charCode == '_')
         {
+#ifdef SH_PC_PORT
+            posX += rtl ? -FONT_12X16_SPACE_SIZE : FONT_12X16_SPACE_SIZE;
+#else
             posX += FONT_12X16_SPACE_SIZE;
+#endif
         }
         // Wide space.
+#ifdef SH_PC_PORT
+        else if (charCode == '\v' && !rtl)
+#else
         else if (charCode == '\v')
+#endif
         {
             posX += WIDE_SPACE_SIZE;
         }
@@ -373,9 +499,15 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
 
             sizeCpy--;
 
-            if (Pc_KanjiCell((u16)(((u32)charCode << 8) | strCpy[1]), &kPage, &kU, &kV, &kClut))
+            if (Pc_GlyphClip(posX, &cutL, &cutR) &&
+                Pc_KanjiCell((u16)(((u32)charCode << 8) | strCpy[1]), &kPage, &kU, &kV, &kClut))
             {
-                if (g_SysWork.enableHighResGlyphs)
+                if (s_PcStringScale != Q12(1.0f))
+                {
+                    Pc_ScaledGlyphQuad(ot, &packet, posX0, posY0, s_PcStringScale, posX, posY,
+                                       (u32)kU, (u32)kV, (u32)kClut, kPage, glyphColor);
+                }
+                else if (g_SysWork.enableHighResGlyphs)
                 {
                     glyphPoly = (POLY_FT4*)GsOUT_PACKET_P;
 
@@ -391,6 +523,7 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
                     *((u32*)&glyphPoly->u1) = (u32)kU + (kPage << 16) + (((u32)kV + 15) << 8);
                     *((u16*)&glyphPoly->u2) = (u16)(kU + FONT_12X16_GLYPH_SIZE_X + (kV << 8));
                     *((u16*)&glyphPoly->u3) = (u16)(kU + FONT_12X16_GLYPH_SIZE_X + ((kV + 15) << 8));
+                    Pc_GlyphClipPoly(glyphPoly, cutL, cutR);
 
                     addPrim(ot, glyphPoly);
                     GsOUT_PACKET_P = (u8*)glyphPoly + sizeof(POLY_FT4);
@@ -406,6 +539,7 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
                     *((u32*)&glyphSprt->r0)   = glyphColor;
                     *((u32*)(&glyphSprt->x0)) = posXCpy + (posY << 16);
                     *((u32*)&glyphSprt->u0)   = (u32)kU + ((u32)kV << 8) + ((u32)kClut << 16);
+                    Pc_GlyphClipSprt(glyphSprt, cutL, cutR);
 
                     packet += sizeof(SPRT);
 
@@ -442,21 +576,38 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
 
             for (emitIdx = 0; emitIdx < emitCount; emitIdx++)
             {
-                s32 row;
-                s32 vTop;
-                u32 page;
-                s32 drawY;
+                s32   row;
+                s32   vTop;
+                u32   page;
+                s32   drawY;
+                GsOT* otGlyph = (rtl && Pc_ArRtlMark(charCode)) ? otMark : ot;
 
                 glyphIdx   = emits[emitIdx].cell;
                 glyphWidth = emits[emitIdx].advance;
                 drawY      = posY + emits[emitIdx].dy;
+                if (rtl)
+                {
+                    posX      -= glyphWidth;
+                    glyphWidth = 0;
+                }
                 row        = glyphIdx / FONT_12X16_ATLAS_COLUMN_COUNT;
                 vTop       = g_FontLayout->vBase + ((row % g_FontLayout->rowsPerPage) * FONT_12X16_GLYPH_SIZE_Y);
                 page       = g_FontLayout->tpageBase + (row / g_FontLayout->rowsPerPage);
                 u0         = (glyphIdx % FONT_12X16_ATLAS_COLUMN_COUNT) * FONT_12X16_GLYPH_SIZE_X;
 
+                if (!Pc_GlyphClip(posX, &cutL, &cutR))
+                {
+                    posX += glyphWidth;
+                    continue;
+                }
+
                 // Draw glyph sprite.
-                if (g_SysWork.enableHighResGlyphs)
+                if (s_PcStringScale != Q12(1.0f))
+                {
+                    Pc_ScaledGlyphQuad(otGlyph, &packet, posX0, posY0, s_PcStringScale, posX, drawY, (u32)u0, (u32)vTop,
+                                       (u32)g_FontLayout->packedClut, page, glyphColor);
+                }
+                else if (g_SysWork.enableHighResGlyphs)
                 {
                     glyphPoly = (POLY_FT4*)GsOUT_PACKET_P;
 
@@ -472,8 +623,9 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
                     *((u32*)&glyphPoly->u1) = u0 + (page << 16) + ((vTop + 15) << 8);              // `u1`, `v1`, `page`.
                     *((u16*)&glyphPoly->u2) = (u16)(u0 + FONT_12X16_GLYPH_SIZE_X + (vTop << 8));   // `u2`, `v2`.
                     *((u16*)&glyphPoly->u3) = (u16)(u0 + FONT_12X16_GLYPH_SIZE_X + ((vTop + 15) << 8)); // `u3`, `v3`.
+                    Pc_GlyphClipPoly(glyphPoly, cutL, cutR);
 
-                    addPrim(ot, glyphPoly);
+                    addPrim(otGlyph, glyphPoly);
                     GsOUT_PACKET_P = (u8*)glyphPoly + sizeof(POLY_FT4);
                 }
                 else
@@ -483,16 +635,17 @@ bool Gfx_StringDraw(char* str, s32 strLength) // 0x8004A8E8
                     glyphSprt              = (SPRT*)packet;
                     *((u32*)&glyphSprt->w) = 0x10000C;
 
-                    addPrimFast(ot, glyphSprt, 4);
+                    addPrimFast(otGlyph, glyphSprt, 4);
                     *((u32*)&glyphSprt->r0)   = glyphColor;
                     *((u32*)(&glyphSprt->x0)) = posXCpy + (drawY << 16);
                     *((u32*)&glyphSprt->u0)   = u0 + (vTop << 8) + (g_FontLayout->packedClut << 16); // `u0`, `v0`, `clut`.
+                    Pc_GlyphClipSprt(glyphSprt, cutL, cutR);
 
                     packet += sizeof(SPRT);
 
                     tPage = (DR_TPAGE*)packet;
                     setDrawTPage(tPage, 0, 1, page);
-                    addPrim(ot, tPage);
+                    addPrim(otGlyph, tPage);
 
                     packet += sizeof(DR_TPAGE);
                 }
@@ -786,6 +939,8 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
     char*     pcPageBase;
     bool      pcTerminated;
     bool      pcBudgetMax;
+    bool      rtl;
+    GsOT*     otMark;
 #endif
 
     packet = NULL;
@@ -820,7 +975,14 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
 
     ot                  = (GsOT*)&g_OtTags0[g_ActiveBufferIdx][6];
     color               = STRING_COLORS[g_StringColorId];
+#ifdef SH_PC_PORT
+    /* See Gfx_StringDraw: same right-to-left rewrite in the USA Arabic patch. */
+    rtl                 = Pc_ArRtl();
+    otMark              = (GsOT*)&g_OtTags0[g_ActiveBufferIdx][7];
+    g_StringPosition.vx = PC_MSG_START(g_MapMsg_Widths[0]);
+#else
     g_StringPosition.vx = -(g_MapMsg_Widths[0] >> 1);
+#endif
 
     if (!g_SysWork.enableHighResGlyphs)
     {
@@ -876,7 +1038,11 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
         }
     }
 
+#ifdef SH_PC_PORT
+    g_StringPosition.vx = PC_MSG_START(longestLineWidth);
+#else
     g_StringPosition.vx = -(longestLineWidth >> 1);
+#endif
     g_StringPositionX1  = g_StringPosition.vx;
     glyphPosX           = g_StringPositionX1;
     glyphPosY           = g_StringPosition.vy;
@@ -889,12 +1055,12 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
     {
         if (result == MapMsgCode_AlignCenter)
         {
-            glyphPosX = -(g_MapMsg_Widths[0] >> 1);
+            glyphPosX = PC_MSG_START(g_MapMsg_Widths[0]);
         }
         else if (result == MapMsgCode_SetByT)
         {
-            g_StringPositionX1 = -120;
-            glyphPosX          = -120;
+            g_StringPositionX1 = PC_MSG_TAB_X;
+            glyphPosX          = PC_MSG_TAB_X;
         }
     }
 
@@ -917,6 +1083,12 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
 #else
         charCode = *mapMsg;
 #endif
+#ifdef SH_PC_PORT
+        if (rtl)
+        {
+        }
+        else
+#endif
         if (charCode == '!')
         {
             charCode = '\\';
@@ -931,7 +1103,11 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
         {
             // Space.
             case '_':
+#ifdef SH_PC_PORT
+                glyphPosX += rtl ? -FONT_12X16_SPACE_SIZE : FONT_12X16_SPACE_SIZE;
+#else
                 glyphPosX += FONT_12X16_SPACE_SIZE;
+#endif
                 mapMsg++;
                 break;
 
@@ -956,7 +1132,11 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
                         switch (result)
                         {
                             case MapMsgCode_AlignCenter:
+#ifdef SH_PC_PORT
+                                glyphPosX = PC_MSG_START(g_MapMsg_Widths[lineIdx]);
+#else
                                 glyphPosX = -(g_MapMsg_Widths[lineIdx] >> 1);
+#endif
                                 break;
 
                             case MapMsgCode_SetByT:
@@ -964,7 +1144,11 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
                                 break;
 
                             default:
+#ifdef SH_PC_PORT
+                                glyphPosX = PC_MSG_START(longestLineWidth);
+#else
                                 glyphPosX = -(longestLineWidth >> 1);
+#endif
                                 break;
                         }
 
@@ -1026,13 +1210,22 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
 
                     case MAP_MSG_CODE_MIDDLE:
                         result    = MapMsgCode_AlignCenter;
+#ifdef SH_PC_PORT
+                        glyphPosX = PC_MSG_START(g_MapMsg_Widths[lineIdx]);
+#else
                         glyphPosX = -(g_MapMsg_Widths[lineIdx] >> 1);
+#endif
                         break;
 
                     case MAP_MSG_CODE_TAB:
                         result             = MapMsgCode_SetByT;
+#ifdef SH_PC_PORT
+                        g_StringPositionX1 = PC_MSG_TAB_X;
+                        glyphPosX          = PC_MSG_TAB_X;
+#else
                         g_StringPositionX1 = -120;
                         glyphPosX          = -120;
+#endif
                         break;
 
                     case MAP_MSG_CODE_COLOR:
@@ -1187,14 +1380,20 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
 
                 for (emitIdx = 0; emitIdx < emitCount; emitIdx++)
                 {
-                    s32 row;
-                    s32 vTop;
-                    u32 page;
-                    s32 drawY;
+                    s32   row;
+                    s32   vTop;
+                    u32   page;
+                    s32   drawY;
+                    GsOT* otGlyph = (rtl && Pc_ArRtlMark((u32)charCode)) ? otMark : ot;
 
                     idx       = emits[emitIdx].cell;
                     charWidth = emits[emitIdx].advance;
                     drawY     = glyphPosY + emits[emitIdx].dy;
+                    if (rtl)
+                    {
+                        glyphPosX -= charWidth;
+                        charWidth  = 0;
+                    }
                     row       = idx / FONT_12X16_ATLAS_COLUMN_COUNT;
                     vTop      = g_FontLayout->vBase + ((row % g_FontLayout->rowsPerPage) * FONT_12X16_GLYPH_SIZE_Y);
                     page      = g_FontLayout->tpageBase + (row / g_FontLayout->rowsPerPage);
@@ -1202,7 +1401,7 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
 
                     if (s_MsgScale != Q12(1.0f))
                     {
-                        Pc_MsgGlyphQuad(ot, &packet, glyphPosX, drawY, (u32)temp_a0, (u32)vTop,
+                        Pc_MsgGlyphQuad(otGlyph, &packet, glyphPosX, drawY, (u32)temp_a0, (u32)vTop,
                                         (u32)g_FontLayout->packedClut, page, color);
                     }
                     else if (g_SysWork.enableHighResGlyphs)
@@ -1222,7 +1421,7 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
                         *((u16*)&glyphPoly->u2) = (u16)(temp_a0 + FONT_12X16_GLYPH_SIZE_X + (vTop << 8));        // `u2`, `v2`.
                         *((u16*)&glyphPoly->u3) = (u16)(temp_a0 + FONT_12X16_GLYPH_SIZE_X + ((vTop + 15) << 8)); // `u3`, `v3`.
 
-                        addPrim(ot, glyphPoly);
+                        addPrim(otGlyph, glyphPoly);
                         GsOUT_PACKET_P = (PACKET*)glyphPoly + sizeof(POLY_FT4);
                     }
                     else
@@ -1232,7 +1431,7 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
                         glyphSprt              = (SPRT*)packet;
                         *((u32*)&glyphSprt->w) = 0x10000C;
 
-                        addPrimFast(ot, glyphSprt, 4);
+                        addPrimFast(otGlyph, glyphSprt, 4);
                         *((u32*)&glyphSprt->r0)   = color;
                         *((u32*)(&glyphSprt->x0)) = temp_a0_2 + (drawY << 16);
                         *((u32*)&glyphSprt->u0)   = temp_a0 + (vTop << 8) + (g_FontLayout->packedClut << 16); // `u0`, `v0`, `clut`.
@@ -1241,7 +1440,7 @@ s32 Gfx_MapMsg_StringDraw(char* mapMsg, s32 strLength) // 0x8004AF18
 
                         tPage = (DR_TPAGE*)packet;
                         setDrawTPage(tPage, 0, 1, page);
-                        addPrim(ot, tPage);
+                        addPrim(otGlyph, tPage);
 
                         packet += sizeof(DR_TPAGE);
                     }
@@ -1482,6 +1681,64 @@ void Gfx_StringDrawInt(s32 widthMin, s32 val) // 0x8004B9F8
     s32   isNegative;
     s32   i;
     char* str;
+
+#ifdef SH_PC_PORT
+    /* The USA Arabic patch's version: the drawer walks leftward, so the digits
+     * are written least-significant first from the buffer start and every pad
+     * step goes the other way. */
+    if (Pc_ArRtl())
+    {
+        char* buf = (char*)PSX_SCRATCH_ADDR(0x21);
+
+        if (widthMin > 0)
+        {
+            for (i = 0; i < (widthMin - 1); i++)
+            {
+                g_MapMsg_GlyphSprite.x -= GLYPH_SIZE_X;
+            }
+        }
+
+        str = buf - 1;
+
+        if (val < 0)
+        {
+            isNegative = true;
+            val        = -val;
+        }
+        else
+        {
+            isNegative = false;
+        }
+
+        while (val >= ATLAS_COLUMN_COUNT)
+        {
+            quotient = val / ATLAS_COLUMN_COUNT;
+            *++str   = (val - (quotient * ATLAS_COLUMN_COUNT)) + '0';
+
+            if (widthMin > 0)
+            {
+                g_MapMsg_GlyphSprite.x += GLYPH_SIZE_X;
+            }
+
+            val = quotient;
+        }
+
+        *++str = val + '0';
+
+        if (isNegative)
+        {
+            *++str                  = '-';
+            g_MapMsg_GlyphSprite.x += GLYPH_SIZE_X;
+        }
+
+        str[1] = 0;
+        /* Already in drawer order: the menu lookup must not reorder it again. */
+        g_PcLangMenuVerbatim = 1;
+        Gfx_StringDraw(buf, 5);
+        g_PcLangMenuVerbatim = 0;
+        return;
+    }
+#endif
 
     if (widthMin > 0)
     {

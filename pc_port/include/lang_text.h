@@ -72,6 +72,7 @@ int         Pc_LangSlotCurrent(void);
 void        Pc_LangSlotSet(int slot);
 const char* Pc_LangSlotName(int slot);
 int         Pc_LangSlotNameX(int slot);
+int         Pc_LangSlotArrowSpread(int slot); /* outward shift of the row's arrows */
 
 /* Live language switch (0=en 1=de 2=fr 3=es 4=it): persists the config key,
  * rebinds the file table, reloads item text. Title-screen options only. */
@@ -106,6 +107,10 @@ void Pc_LangPatchMapMessages(int mapIdx, void* ovl, unsigned int ovlSize);
  * No-op when the file is absent or has no entry for this map. */
 void Pc_TextOverrideApply(int mapIdx);
 
+/* Forget the override files read so far, for a text mod installed or updated
+ * while the game runs. They are read again at the next map load. */
+void Pc_TextOverridesReload(void);
+
 /* Port-written menu translations (lang_menu.c — retail PAL kept every menu
  * English, the disc has no menu strings to reuse). Called from the
  * Gfx_StringDraw chokepoint: returns the translated string when one exists
@@ -113,6 +118,10 @@ void Pc_TextOverrideApply(int mapIdx);
  * unchanged). Pc_LangMenuTextWidth measures a (first line of a) menu string
  * in pixels for the centered title/difficulty entries. */
 const char* Pc_LangMenuText(const char* str);
+/* Non-zero while drawing text that is data, not a UI label (RetroAchievements
+ * titles): the chokepoint skips Pc_LangMenuText, so a title that happens to
+ * equal a menu key ("Back") is not translated. */
+extern int  g_PcLangMenuVerbatim;
 /* Gfx_StringDraw length argument for a string of unfixed length (see lang_menu.c). */
 int         Pc_LangMenuGlyphCount(const char* str);
 

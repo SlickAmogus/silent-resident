@@ -103,6 +103,7 @@ unsigned int HiresOverride_LookupByTpageClut(int tpage, int clut,
  * must be treated as a miss. Used by the modern glTF item path, whose meshes
  * carry their own base-colour image rather than a PSX CLUT. */
 unsigned int HiresOverride_CreateTextureRGBA(const unsigned char* rgba, int w, int h);
+void HiresOverride_DeleteTexture(unsigned int texture);
 
 void HiresOverride_LogStats(void);
 
@@ -146,6 +147,11 @@ void HiresOverride_LogStats(void);
 #define HIRES_POOL_CLUT_ROW_BASE  512
 #define HIRES_POOL_SLOT_MAX       512
 #define HIRES_POOL_MAX_ROWS       16
+
+/* A pool slot's palette on the disc, and the disc palette word of a pool clut
+ * word (-1 when the slot's origin is not known). */
+int HiresOverride_PoolSlotNativeClut(int slotId, int* clutX, int* clutY);
+int HiresOverride_PoolClutToNative(int clutWord);
 #define HIRES_POOL_CHARA_SLOT_BASE 256
 
 /* Play-as player body TIM (pc_playas.c) — first id past the chara range
@@ -167,6 +173,14 @@ void HiresOverride_CharaPoolSlotReset(int slotId);
 
 /* Pre-decoded RGBA variants (DuckStation texture-pack composites). The rect
  * form replaces in place when an identical key is re-registered. */
+/* The pool texture a prim clut word selects, read without the side effects
+ * of a lookup made for drawing (no compose request, no LRU stamp): its GL
+ * texture, the disc TIM's pixel size that prim UVs are measured in, and a
+ * stamp that changes whenever the texture's pixels do. Returns 0 when the word
+ * is not a pool slot or nothing is loaded for it. */
+int  HiresOverride_PoolSlotPeek(int clutWord, unsigned* outGlTexture, int* outNativeW, int* outNativeH,
+                                unsigned* outStamp);
+
 int  HiresOverride_PoolSlotRegisterRGBA(int slotId, int row,
                                         const unsigned char* rgba, int w, int h,
                                         int nativePixelW, int nativePixelH);
@@ -263,6 +277,7 @@ int HiresOverride_DropVramRect(int vramX, int vramY, int vramW, int vramH,
  * past the cap keep native disc art. Frees credit the budget back. Guards
  * the whole-town texture-all path against multi-GB pack blowups. */
 int HiresOverride_PackBudgetExceeded(void);
+void HiresOverride_VramReport(int* totalMb, int* freeMb, int* packMb);
 /* True above the eviction TARGET (7/8 of the cap). Admission still gates on
  * PackBudgetExceeded; only the evictor uses this, so it frees a margin instead
  * of parking the run exactly on the cap. */

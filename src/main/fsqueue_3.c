@@ -456,6 +456,19 @@ static int Loose_ResolveWhole(const char* base, char* out, size_t outSize)
             snprintf(out, outSize, "%s.png", stem);
             f = Loose_FOpen(out, "rb");
             if (f != NULL) { fclose(f); return 1; }
+
+            /* The launcher's composite (Reference / Extract BIN), installed under
+             * the name it was written with. Each texel already holds the colour
+             * of the palette row the game draws it through, so one image stands
+             * for every row -- what any whole-image form here means. Last, so a
+             * deliberate NAME.png still wins. */
+            snprintf(out, outSize, "%s_reference.dds", stem);
+            f = Loose_FOpen(out, "rb");
+            if (f != NULL) { fclose(f); return 1; }
+
+            snprintf(out, outSize, "%s_reference.png", stem);
+            f = Loose_FOpen(out, "rb");
+            if (f != NULL) { fclose(f); return 1; }
         }
     }
 
@@ -512,6 +525,12 @@ static int Loose_AnyForm(const char* base, int allowImageForms)
             f = Loose_FOpen(p, "rb");
             if (f != NULL) { fclose(f); return 1; }
             snprintf(p, sizeof(p), "%s.png", stem);
+            f = Loose_FOpen(p, "rb");
+            if (f != NULL) { fclose(f); return 1; }
+            snprintf(p, sizeof(p), "%s_reference.dds", stem);
+            f = Loose_FOpen(p, "rb");
+            if (f != NULL) { fclose(f); return 1; }
+            snprintf(p, sizeof(p), "%s_reference.png", stem);
             f = Loose_FOpen(p, "rb");
             if (f != NULL) { fclose(f); return 1; }
         }
@@ -786,6 +805,18 @@ bool Fs_QueueTickRead(s_FsQueueEntry* entry)
                              strippedFolder, baseName);
                     pf = Loose_FOpen(pngPath, "rb");
                 }
+                if (pf == NULL)
+                {
+                    snprintf(pngPath, sizeof(pngPath), "gamedata/load/%s/%s_reference.dds",
+                             strippedFolder, baseName);
+                    pf = Loose_FOpen(pngPath, "rb");
+                }
+                if (pf == NULL)
+                {
+                    snprintf(pngPath, sizeof(pngPath), "gamedata/load/%s/%s_reference.png",
+                             strippedFolder, baseName);
+                    pf = Loose_FOpen(pngPath, "rb");
+                }
             }
 
             if (pf != NULL)
@@ -945,6 +976,19 @@ bool Fs_QueueTickRead(s_FsQueueEntry* entry)
                        s_hits, s_misses, s_hires, s_warns);
             }
         }
+    }
+#endif
+
+#ifdef SH_PC_PORT
+    /* A file the disc lists with no blocks (USA ANIM/HB_M1S04.ANM, so any boot
+     * straight into map1_s04) has nothing to read. Asking the drive for zero
+     * sectors left a read that never finished: every retry copied one more
+     * sector past the buffer, on through the end of PSX RAM and over the
+     * globals behind it, and the map boot died on whichever it used first. */
+    if ((sectorCount >> FS_SECTOR_SHIFT) <= 0)
+    {
+        g_FsLooseReadComplete = 1;
+        return true;
     }
 #endif
 
@@ -1704,6 +1748,33 @@ bool Fs_QueuePostLoadTim(s_FsQueueEntry* entry)
                         free(buf);
                     }
                 }
+            }
+        }
+
+        /* The Cyrillic HD font has its own file, and the Latin pack above was
+         * declined (or absent): register it over the atlas the Russian cells
+         * were just built into. Where the grid is the pinned override instead
+         * (off PAL), Font_HiresGridSync carries it. */
+        if (!looseHires && discBitDepth > 0 &&
+            FSQ_INFO_VALID(entry->info) &&
+            (int)(entry->info - &g_FileTable[0]) == FILE_1ST_FONT16_TIM &&
+            Font_RussianLayoutActive() && !Font_HiresGridLive())
+        {
+            int                  rw = 0, rh = 0;
+            const unsigned char* ru = Font_RuHiresImage(&rw, &rh);
+
+            if (ru != NULL)
+            {
+                /* Gutterless glyph cells bleed under bilinear sampling, as in
+                 * Font_HiresGridSync. */
+                HiresOverride_SetForceNearestUpload(1);
+                looseHires = HiresOverride_RegisterRGBAKeyed(
+                    "FONT16_RU", ru, rw, rh,
+                    (int)pixelRect.x, (int)pixelRect.y,
+                    (int)pixelRect.w, (int)pixelRect.h,
+                    haveClut ? (int)clutRect.x : -1, haveClut ? (int)clutRect.y : -1,
+                    discBitDepth, 0) == 0;
+                HiresOverride_SetForceNearestUpload(0);
             }
         }
 

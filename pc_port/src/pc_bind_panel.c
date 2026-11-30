@@ -27,6 +27,8 @@
 
 #include "stb_truetype.h"
 
+#include "pc_bind_core.h"
+#include "pc_bind_input.h"
 #include "pc_bind_panel.h"
 #include "pc_confirm_dialog.h"
 #include "pc_mouse_cursor.h"
@@ -40,9 +42,6 @@
 
 extern const char* PsyX_Pad_ConnectedControllerName(void);
 extern int         PsyX_Pad_ConnectedControllerType(void);
-extern const char* PsyX_Pad_HeldBindName(void);
-extern int         PsyX_Pad_AxisValue(int sdlAxis);
-extern int         g_PsyX_WheelUpFrames, g_PsyX_WheelDownFrames;
 extern int         g_DebugThirdPersonCam;
 extern void        PsyX_GetDisplayViewport(int* outX, int* outY, int* outW, int* outH);
 
@@ -50,53 +49,7 @@ extern void        PsyX_GetDisplayViewport(int* outX, int* outY, int* outW, int*
 /* Rows                                                                */
 /* ------------------------------------------------------------------ */
 
-enum { BP_KB1 = 0, BP_KB2, BP_PAD1, BP_PAD2, BP_COLS };
-
-#define BPF_STICK   1 /* controller side is the stick / d-pad, not a bind */
-#define BPF_ALTCAM  2 /* only does anything with an alternate camera */
-#define BPF_GLOBAL  4 /* one value shared by both schemes */
-#define BPF_MOUSE   8 /* keyboard columns accept mouse buttons */
-#define BPF_WHEEL  16 /* ...and the mouse wheel */
-
-typedef struct
-{
-    const char* label;
-    const char* key[BP_COLS];
-    int         flags;
-} BpRow;
-
-/* Labels and order follow the launcher. The PSX-button rows resolve mouse
- * names in Pc_ApplyKeyOrMouse; the port's own actions resolve keyboard names
- * only (Swap Shoulder also takes a mouse button), so the mouse is offered only
- * where the game can use it. */
-static const BpRow s_rows[] = {
-    { "Move Up",        { "key_up",            "key_up_2",       NULL,                NULL },             BPF_STICK | BPF_MOUSE | BPF_WHEEL },
-    { "Move Down",      { "key_down",          "key_down_2",     NULL,                NULL },             BPF_STICK | BPF_MOUSE | BPF_WHEEL },
-    { "Turn Left",      { "key_left",          "key_left_2",     NULL,                NULL },             BPF_STICK | BPF_MOUSE | BPF_WHEEL },
-    { "Turn Right",     { "key_right",         "key_right_2",    NULL,                NULL },             BPF_STICK | BPF_MOUSE | BPF_WHEEL },
-    { "Action / Shoot", { "key_cross",         "key_cross_2",    "pad_cross",         "pad_cross_2" },    BPF_MOUSE | BPF_WHEEL },
-    { "Flashlight",     { "key_circle",        "key_circle_2",   "pad_circle",        "pad_circle_2" },   BPF_MOUSE | BPF_WHEEL },
-    { "Map",            { "key_triangle",      "key_triangle_2", "pad_triangle",      "pad_triangle_2" }, BPF_MOUSE | BPF_WHEEL },
-    { "Run",            { "key_square",        "key_square_2",   "pad_square",        "pad_square_2" },   BPF_MOUSE | BPF_WHEEL },
-    { "Sidestep Left",  { "key_l1",            "key_l1_2",       "pad_l1",            "pad_l1_2" },       BPF_MOUSE | BPF_WHEEL },
-    { "Sidestep Right", { "key_r1",            "key_r1_2",       "pad_r1",            "pad_r1_2" },       BPF_MOUSE | BPF_WHEEL },
-    { "View",           { "key_l2",            "key_l2_2",       "pad_l2",            "pad_l2_2" },       BPF_MOUSE | BPF_WHEEL },
-    { "Aim",            { "key_r2",            "key_r2_2",       "pad_r2",            "pad_r2_2" },       BPF_MOUSE | BPF_WHEEL },
-    { "Pause",          { "key_start",         "key_start_2",    "pad_start",         "pad_start_2" },    BPF_MOUSE | BPF_WHEEL },
-    { "Inventory",      { "key_select",        "key_select_2",   "pad_select",        "pad_select_2" },   BPF_MOUSE | BPF_WHEEL },
-    { "Reload",         { "key_reload",        "key_reload_2",   "pad_reload",        NULL },             0 },
-    { "Cycle Weapons",  { "key_cycle_weapons", NULL,             "pad_cycle_weapons", NULL },             0 },
-    { "Quick Heal",     { "key_quick_heal",    NULL,             "pad_quick_heal",    NULL },             0 },
-    { "Quick Turn",     { "key_quick_turn",    NULL,             "pad_quick_turn",    NULL },             0 },
-    { "Rear Look",      { "key_rear_look",     NULL,             "pad_rear_look",     NULL },             BPF_ALTCAM },
-    { "Change Camera",  { "key_change_cam",    NULL,             "pad_change_cam",    NULL },             0 },
-    { "Swap Shoulder",  { "key_swap_shoulder", NULL,             "pad_swap_shoulder", NULL },             BPF_GLOBAL | BPF_MOUSE },
-    { "Quick Options",  { "key_quick_options", NULL,             "pad_quick_options", NULL },             BPF_GLOBAL },
-    { "Quick Save",     { "key_quicksave",     NULL,             NULL,                NULL },             BPF_GLOBAL },
-    { "Quick Load",     { "key_quickload",     NULL,             NULL,                NULL },             BPF_GLOBAL },
-};
-
-#define BP_ROWS      ((int)(sizeof(s_rows) / sizeof(s_rows[0])))
+#define BP_ROWS      BindCore_RowCount()
 #define BP_ROW_RESET BP_ROWS
 #define BP_ROW_CLOSE (BP_ROWS + 1)
 #define BP_ROW_COUNT (BP_ROWS + 2)
@@ -111,29 +64,23 @@ static Uint32 s_phaseStart;
 #define BP_OPEN_MS  160u
 #define BP_CLOSE_MS 140u
 
-static int s_scheme;       /* 0 = classic, 1 = alternate cameras; fixed while open */
 static int s_style;        /* g_ControlStyle when opened, for the header */
 static int s_row, s_col, s_scroll;
 static int s_visRows = 16; /* published by Draw */
 
 static int    s_listen;       /* waiting for an input for (s_row, s_col) */
-static int    s_listenArmed;  /* everything was released since listening began */
-static Uint32 s_listenStart;
-#define BP_LISTEN_PAD_MS 8000u
 
 static int s_resetAsked;      /* the confirm dialog is ours */
 
 /* Raw navigation edges and repeat. */
-enum { BN_UP = 0, BN_DOWN, BN_LEFT, BN_RIGHT, BN_OK, BN_BACK, BN_CLEAR, BN_COUNT };
-static int    s_navPrev[BN_COUNT];
-static Uint32 s_navRepeatAt[BN_COUNT];
+static BindNav s_nav;
 
 /* GL */
 #define BP_GARBAGE 256
 static GLuint s_prog, s_vao, s_vbo;
 static GLint  s_locColor;
 static int    s_glReady;
-static GLuint s_texWhite, s_texCursor;
+static GLuint s_texWhite;
 static GLuint s_garbage[BP_GARBAGE];
 static int    s_garbageCount;
 
@@ -158,7 +105,7 @@ static int    s_bakedForPx;
 
 /* Geometry published by Draw for Update's mouse hit-test (viewport px, y up). */
 static float s_vpW = 1920.0f, s_vpH = 1080.0f;
-static float s_geoColL[BP_COLS + 1], s_geoColR[BP_COLS + 1]; /* [0] = label column */
+static float s_geoColL[BC_COLS + 1], s_geoColR[BC_COLS + 1]; /* [0] = label column */
 static float s_geoRowT[64], s_geoRowB[64];
 static int   s_geoRowIdx[64];
 static int   s_geoRows;
@@ -174,102 +121,6 @@ static void bp_beep(int sfxId)
     Sd_PlaySfx((u16)sfxId, 0, 64);
 }
 
-static int bp_unbound(const char* v)
-{
-    return v == NULL || v[0] == '\0' || SDL_strcasecmp(v, "NONE") == 0;
-}
-
-static const char* bp_value(int row, int col)
-{
-    if (row < 0 || row >= BP_ROWS || s_rows[row].key[col] == NULL)
-        return NULL;
-    return PcConfig_BindField(s_rows[row].key[col], s_scheme, NULL);
-}
-
-static int bp_row_enabled(int row)
-{
-    if (row >= BP_ROWS)
-        return 1;
-    return !((s_rows[row].flags & BPF_ALTCAM) && s_scheme == 0);
-}
-
-static int bp_cell_usable(int row, int col)
-{
-    return row >= 0 && row < BP_ROWS && s_rows[row].key[col] != NULL && bp_row_enabled(row);
-}
-
-static void bp_binds_changed(void)
-{
-    extern void Pc_QuickOptions_InvalidateRows(void);
-
-    g_PcBindsGen++;
-    Pc_ControlStyle_ReapplyBinds();
-    /* The quick options footer names the Quick Options key. */
-    Pc_QuickOptions_InvalidateRows();
-}
-
-static void bp_cfg_key(const char* key, int perScheme, char* out, size_t outSize)
-{
-    if (perScheme && s_scheme != 0)
-        snprintf(out, outSize, "%s_altcam", key);
-    else
-        snprintf(out, outSize, "%s", key);
-}
-
-static void bp_set(int row, int col, const char* value)
-{
-    const char* key       = s_rows[row].key[col];
-    int         perScheme = 0;
-    char*       field     = PcConfig_BindField(key, s_scheme, &perScheme);
-    char        cfgKey[64];
-
-    if (field == NULL)
-        return;
-    snprintf(field, 24, "%s", value);
-    bp_cfg_key(key, perScheme, cfgKey, sizeof(cfgKey));
-    PcConfig_SaveKeyValue(cfgKey, field);
-    SH_DBG("[BINDS] %s = %s", cfgKey, field);
-    bp_binds_changed();
-}
-
-/* This scheme's binds back to the built-in values; the shared (global) rows
- * are left alone because they belong to both schemes. One file write. */
-static void bp_reset_scheme(void)
-{
-    static char keyBuf[BP_ROWS * BP_COLS][40];
-    const char* keys[BP_ROWS * BP_COLS];
-    const char* vals[BP_ROWS * BP_COLS];
-    int         n = 0, r, c;
-
-    for (r = 0; r < BP_ROWS; r++)
-    {
-        if (s_rows[r].flags & BPF_GLOBAL)
-            continue;
-        for (c = 0; c < BP_COLS; c++)
-        {
-            const char* key = s_rows[r].key[c];
-            const char* def;
-            char*       field;
-            int         perScheme = 0;
-
-            if (key == NULL)
-                continue;
-            field = PcConfig_BindField(key, s_scheme, &perScheme);
-            if (field == NULL)
-                continue;
-            def = PcConfig_BindDefault(key, s_scheme);
-            snprintf(field, 24, "%s", bp_unbound(def) ? "NONE" : def);
-            bp_cfg_key(key, perScheme, keyBuf[n], sizeof(keyBuf[n]));
-            keys[n] = keyBuf[n];
-            vals[n] = field;
-            n++;
-        }
-    }
-    PcConfig_SaveKeyValues(keys, vals, n);
-    SH_DBG("[BINDS] %s scheme reset to defaults (%d binds)", s_scheme ? "altcam" : "classic", n);
-    bp_binds_changed();
-}
-
 static const char* bp_pretty_key(const char* v)
 {
     static const struct { const char* id; const char* name; } map[] = {
@@ -277,13 +128,15 @@ static const char* bp_pretty_key(const char* v)
         { "Mouse4", "Mouse 4" },      { "Mouse5", "Mouse 5" },
         { "MouseWheelUp", "Wheel Up" }, { "MouseWheelDown", "Wheel Down" },
     };
+    static char label[64];
     int i;
     for (i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++)
     {
         if (SDL_strcasecmp(v, map[i].id) == 0)
             return Pc_LangQuick(map[i].name);
     }
-    return v;
+    BindInput_KeyLabel(v, label, sizeof(label));
+    return label;
 }
 
 /* Labels as printed on the connected pad: PlayStation symbols for Sony pads,
@@ -322,43 +175,16 @@ static const char* bp_cell_text(int row, int col, int padType)
 
     if (row >= BP_ROWS)
         return "";
-    if (s_rows[row].key[col] == NULL)
+    if (BindCore_Row(row)->key[col] == NULL)
     {
-        if (col == BP_PAD1 && (s_rows[row].flags & BPF_STICK))
+        if (col == BC_PAD1 && (BindCore_Row(row)->flags & BCF_STICK))
             return Pc_LangQuick("Left Stick");
         return "";
     }
-    v = bp_value(row, col);
-    if (bp_unbound(v))
+    v = BindCore_Value(row, col);
+    if (BindCore_Unbound(v))
         return "-";
-    return (col >= BP_PAD1) ? bp_pretty_pad(v, padType) : bp_pretty_key(v);
-}
-
-/* The same input on two actions of this scheme, same device. Allowed, as the
- * launcher allows it, but shown so it is never a surprise. */
-static int bp_is_duplicate(int row, int col)
-{
-    const char* v = bp_value(row, col);
-    int         pad = (col >= BP_PAD1);
-    int         r, c;
-
-    if (bp_unbound(v))
-        return 0;
-    for (r = 0; r < BP_ROWS; r++)
-    {
-        if (!bp_row_enabled(r))
-            continue;
-        for (c = pad ? BP_PAD1 : BP_KB1; c <= (pad ? BP_PAD2 : BP_KB2); c++)
-        {
-            const char* o;
-            if (r == row && c == col)
-                continue;
-            o = bp_value(r, c);
-            if (!bp_unbound(o) && SDL_strcasecmp(o, v) == 0)
-                return 1;
-        }
-    }
-    return 0;
+    return (col >= BC_PAD1) ? bp_pretty_pad(v, padType) : bp_pretty_key(v);
 }
 
 /* ------------------------------------------------------------------ */
@@ -370,32 +196,22 @@ int Pc_BindPanel_IsOpen(void)
     return s_phase != BP_CLOSED;
 }
 
-static void bp_nav_reset(void)
-{
-    int i;
-    for (i = 0; i < BN_COUNT; i++)
-    {
-        s_navPrev[i]     = 1; /* whatever opened the panel must be released first */
-        s_navRepeatAt[i] = 0;
-    }
-}
-
 void Pc_BindPanel_Open(void)
 {
     if (s_phase == BP_OPENING || s_phase == BP_SHOWN)
         return;
-    s_scheme      = g_DebugThirdPersonCam ? 1 : 0;
+    BindCore_SetScheme(g_DebugThirdPersonCam ? 1 : 0);
     s_style       = g_ControlStyle;
     s_row         = 0;
-    s_col         = BP_KB1;
+    s_col         = BC_KB1;
     s_scroll      = 0;
     s_listen      = 0;
     s_resetAsked  = 0;
     s_geoValid    = 0;
     s_phase       = BP_OPENING;
     s_phaseStart  = SDL_GetTicks();
-    bp_nav_reset();
-    SH_DBG("[BINDS] panel open: %s scheme (style %s)", s_scheme ? "altcam" : "classic", Pc_ControlStyleId(s_style));
+    BindNav_Reset(&s_nav);
+    SH_DBG("[BINDS] panel open: %s scheme (style %s)", BindCore_Scheme() ? "altcam" : "classic", Pc_ControlStyleId(s_style));
 }
 
 static void bp_close(void)
@@ -420,59 +236,6 @@ void Pc_BindPanel_Close(void)
 /* ------------------------------------------------------------------ */
 /* Input                                                               */
 /* ------------------------------------------------------------------ */
-
-static void bp_read_nav(int held[BN_COUNT])
-{
-    const Uint8* ks = SDL_GetKeyboardState(NULL);
-    const int    ly = PsyX_Pad_AxisValue(SDL_CONTROLLER_AXIS_LEFTY);
-    const int    lx = PsyX_Pad_AxisValue(SDL_CONTROLLER_AXIS_LEFTX);
-    const char*  pb = PsyX_Pad_HeldBindName();
-
-    memset(held, 0, sizeof(int) * BN_COUNT);
-    if (ks)
-    {
-        held[BN_UP]    = ks[SDL_SCANCODE_UP];
-        held[BN_DOWN]  = ks[SDL_SCANCODE_DOWN];
-        held[BN_LEFT]  = ks[SDL_SCANCODE_LEFT];
-        held[BN_RIGHT] = ks[SDL_SCANCODE_RIGHT];
-        held[BN_OK]    = ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_KP_ENTER] || ks[SDL_SCANCODE_SPACE];
-        held[BN_BACK]  = ks[SDL_SCANCODE_ESCAPE];
-        held[BN_CLEAR] = ks[SDL_SCANCODE_DELETE] || ks[SDL_SCANCODE_BACKSPACE];
-    }
-    held[BN_UP]    |= ly < -16000 || (pb && strcmp(pb, "dpup") == 0);
-    held[BN_DOWN]  |= ly >  16000 || (pb && strcmp(pb, "dpdown") == 0);
-    held[BN_LEFT]  |= lx < -16000 || (pb && strcmp(pb, "dpleft") == 0);
-    held[BN_RIGHT] |= lx >  16000 || (pb && strcmp(pb, "dpright") == 0);
-    if (pb)
-    {
-        held[BN_OK]    |= strcmp(pb, "a") == 0;
-        held[BN_BACK]  |= strcmp(pb, "b") == 0 || strcmp(pb, "start") == 0;
-        held[BN_CLEAR] |= strcmp(pb, "x") == 0;
-    }
-}
-
-/* Press edges, with key-repeat on the four directions. */
-static void bp_nav_edges(int held[BN_COUNT], int pressed[BN_COUNT])
-{
-    const Uint32 now = SDL_GetTicks();
-    int          i;
-
-    for (i = 0; i < BN_COUNT; i++)
-    {
-        pressed[i] = 0;
-        if (held[i] && !s_navPrev[i])
-        {
-            pressed[i]       = 1;
-            s_navRepeatAt[i] = now + 360u;
-        }
-        else if (held[i] && i <= BN_RIGHT && now >= s_navRepeatAt[i])
-        {
-            pressed[i]       = 1;
-            s_navRepeatAt[i] = now + 90u;
-        }
-        s_navPrev[i] = held[i];
-    }
-}
 
 static void bp_move_row(int dir)
 {
@@ -505,132 +268,35 @@ static void bp_activate(void)
     {
         bp_beep(Sfx_MenuConfirm);
         Pc_ConfirmDialog_Open("RESET CONTROLS",
-                              s_scheme ? "Reset the alternate camera binds to their defaults?"
+                              BindCore_Scheme() ? "Reset the alternate camera binds to their defaults?"
                                        : "Reset the classic camera binds to their defaults?");
         s_resetAsked = 1;
         return;
     }
-    if (!bp_cell_usable(s_row, s_col))
+    if (!BindCore_CellUsable(s_row, s_col))
     {
         bp_beep(Sfx_MenuError);
         return;
     }
-    if (s_col >= BP_PAD1 && PsyX_Pad_ConnectedControllerName() == NULL)
+    if (s_col >= BC_PAD1 && !BindInput_PadConnected())
     {
         bp_beep(Sfx_MenuError);
         return;
     }
     bp_beep(Sfx_MenuConfirm);
     s_listen      = 1;
-    s_listenArmed = 0;
-    s_listenStart = SDL_GetTicks();
+    BindCapture_Begin(s_row, s_col);
 }
 
 static void bp_clear_cell(void)
 {
-    if (!bp_cell_usable(s_row, s_col))
+    if (!BindCore_CellUsable(s_row, s_col))
     {
         bp_beep(Sfx_MenuError);
         return;
     }
-    bp_set(s_row, s_col, "NONE");
+    BindCore_Set(s_row, s_col, "NONE");
     bp_beep(Sfx_MenuCancel);
-}
-
-/* Returns the captured bind name, "" to cancel, or NULL while still waiting. */
-static const char* bp_capture(void)
-{
-    static char  name[32];
-    static Uint8 prevKeys[SDL_NUM_SCANCODES];
-    const Uint8* ks;
-    int          nk, sc;
-    Uint32       mb;
-    int          flags = s_rows[s_row].flags;
-
-    ks = SDL_GetKeyboardState(&nk);
-    mb = SDL_GetMouseState(NULL, NULL);
-
-    if (s_col >= BP_PAD1)
-    {
-        const char* pb = PsyX_Pad_HeldBindName();
-
-        if (ks && ks[SDL_SCANCODE_ESCAPE])
-            return "";
-        if (SDL_GetTicks() - s_listenStart > BP_LISTEN_PAD_MS || PsyX_Pad_ConnectedControllerName() == NULL)
-            return "";
-        if (!s_listenArmed)
-        {
-            if (pb == NULL)
-                s_listenArmed = 1;
-            return NULL;
-        }
-        if (pb == NULL)
-            return NULL;
-        snprintf(name, sizeof(name), "%s", pb);
-        return name;
-    }
-
-    if (!s_listenArmed)
-    {
-        int any = (mb & (SDL_BUTTON_LMASK | SDL_BUTTON_MMASK | SDL_BUTTON_RMASK |
-                         SDL_BUTTON_X1MASK | SDL_BUTTON_X2MASK)) != 0;
-        /* Lock keys are skipped here: some platforms report a toggled lock as
-         * held, which would keep the panel waiting forever. They can still be
-         * captured as binds below. */
-        for (sc = 1; ks && sc < nk && !any; sc++)
-            any = ks[sc] && sc != SDL_SCANCODE_CAPSLOCK && sc != SDL_SCANCODE_NUMLOCKCLEAR &&
-                  sc != SDL_SCANCODE_SCROLLLOCK;
-        if (!any)
-        {
-            s_listenArmed = 1;
-            if (ks)
-                memcpy(prevKeys, ks, (size_t)(nk < SDL_NUM_SCANCODES ? nk : SDL_NUM_SCANCODES));
-        }
-        return NULL;
-    }
-
-    if (ks && ks[SDL_SCANCODE_ESCAPE])
-        return "";
-
-    /* A key counts only on its press: a lock key that reads as held from the
-     * start is never taken. */
-    for (sc = 1; ks && sc < nk && sc < SDL_NUM_SCANCODES; sc++)
-    {
-        const char* kn;
-        const int   pressed = ks[sc] && !prevKeys[sc];
-
-        prevKeys[sc] = ks[sc];
-        if (!pressed)
-            continue;
-        kn = SDL_GetScancodeName((SDL_Scancode)sc);
-        if (kn == NULL || kn[0] == '\0')
-            continue;
-        snprintf(name, sizeof(name), "%s", kn);
-        return name;
-    }
-
-    if (flags & BPF_MOUSE)
-    {
-        static const struct { Uint32 mask; const char* id; } mouse[] = {
-            { SDL_BUTTON_LMASK, "Mouse1" },  { SDL_BUTTON_RMASK, "Mouse2" },
-            { SDL_BUTTON_MMASK, "Mouse3" },  { SDL_BUTTON_X1MASK, "Mouse4" },
-            { SDL_BUTTON_X2MASK, "Mouse5" },
-        };
-        int i;
-        for (i = 0; i < (int)(sizeof(mouse) / sizeof(mouse[0])); i++)
-        {
-            if (mb & mouse[i].mask)
-                return mouse[i].id;
-        }
-        if (flags & BPF_WHEEL)
-        {
-            if (g_PsyX_WheelUpFrames == 2)
-                return "MouseWheelUp";
-            if (g_PsyX_WheelDownFrames == 2)
-                return "MouseWheelDown";
-        }
-    }
-    return NULL;
 }
 
 static void bp_mouse(int* activate, int* clear)
@@ -673,7 +339,7 @@ static void bp_mouse(int* activate, int* clear)
             if (lclick) { s_row = row; *activate = 1; }
             return;
         }
-        for (c = 0; c < BP_COLS; c++)
+        for (c = 0; c < BC_COLS; c++)
         {
             if (px < s_geoColL[c + 1] || px > s_geoColR[c + 1])
                 continue;
@@ -689,7 +355,7 @@ static void bp_mouse(int* activate, int* clear)
 
 int Pc_BindPanel_Update(void)
 {
-    int held[BN_COUNT], pressed[BN_COUNT];
+    int pressed[BN_COUNT];
     int mActivate, mClear;
 
     if (s_phase == BP_CLOSED)
@@ -701,8 +367,7 @@ int Pc_BindPanel_Update(void)
     if (s_resetAsked)
     {
         int res;
-        bp_read_nav(held);
-        bp_nav_edges(held, pressed);
+        BindNav_Poll(&s_nav, pressed);
         if (!Pc_ConfirmDialog_IsOpen() && !pressed[BN_OK])
         {
             s_resetAsked = 0;
@@ -714,7 +379,7 @@ int Pc_BindPanel_Update(void)
         if (res == PC_CONFIRM_YES)
         {
             bp_beep(Sfx_MenuConfirm);
-            bp_reset_scheme();
+            BindCore_ResetScheme();
             s_resetAsked = 0;
         }
         else if (res == PC_CONFIRM_NO)
@@ -727,7 +392,7 @@ int Pc_BindPanel_Update(void)
 
     if (s_listen)
     {
-        const char* got = bp_capture();
+        const char* got = BindCapture_Update();
         if (got != NULL)
         {
             s_listen = 0;
@@ -737,16 +402,15 @@ int Pc_BindPanel_Update(void)
             }
             else
             {
-                bp_set(s_row, s_col, got);
+                BindCore_Set(s_row, s_col, got);
                 bp_beep(Sfx_MenuConfirm);
             }
-            bp_nav_reset(); /* the captured press must not also navigate */
+            BindNav_Reset(&s_nav); /* the captured press must not also navigate */
         }
         return 1;
     }
 
-    bp_read_nav(held);
-    bp_nav_edges(held, pressed);
+    BindNav_Poll(&s_nav, pressed);
     bp_mouse(&mActivate, &mClear);
 
     if (pressed[BN_BACK])
@@ -759,8 +423,8 @@ int Pc_BindPanel_Update(void)
     if (pressed[BN_DOWN])  { bp_move_row(+1); bp_beep(Sfx_MenuMove); }
     if (s_row < BP_ROWS)
     {
-        if (pressed[BN_LEFT])  { s_col = (s_col + BP_COLS - 1) % BP_COLS; bp_beep(Sfx_MenuMove); }
-        if (pressed[BN_RIGHT]) { s_col = (s_col + 1) % BP_COLS;           bp_beep(Sfx_MenuMove); }
+        if (pressed[BN_LEFT])  { s_col = (s_col + BC_COLS - 1) % BC_COLS; bp_beep(Sfx_MenuMove); }
+        if (pressed[BN_RIGHT]) { s_col = (s_col + 1) % BC_COLS;           bp_beep(Sfx_MenuMove); }
     }
     if (pressed[BN_UP] || pressed[BN_DOWN])
         bp_keep_visible();
@@ -964,9 +628,11 @@ static GLuint bp_bake(const char* text, float px, int* outW, int* outH)
     int   asc, desc, gap, W, H, i, pad = 1, prev = 0;
     unsigned char *cov, *rgba, *scratch;
     GLuint tex;
+    char   visual[1024];
 
     if (!s_fontOk || !text || !text[0] || px < 4.0f)
         return 0;
+    text = Pc_LangVisual(text, visual, (int)sizeof(visual));
 
     scale = stbtt_ScaleForPixelHeight(&s_font, px);
     stbtt_GetFontVMetrics(&s_font, &asc, &desc, &gap);
@@ -1074,7 +740,9 @@ void Pc_BindPanel_Draw(void)
     GLint vp[4], prevVp[4];
     float vpW, vpH, panelW, panelH, panelL, panelR, panelT, panelB, dim = 1.0f;
     float pad, titleH, subH, headH, footH, rowH, listT, listB, listL, listR;
-    float colX[BP_COLS + 2];
+    float colX[BC_COLS + 2];
+    float colL[BC_COLS + 1], colR[BC_COLS + 1];
+    const int rtl = (Pc_LangQuickScript() == LANG_QUICK_SCRIPT_ARABIC);
     int   pxTitle, pxRow, pxSmall, padType, i, c, shown;
     const char* padName;
     char  line[384];
@@ -1180,8 +848,14 @@ void Pc_BindPanel_Draw(void)
 
     colX[0] = listL;
     colX[1] = listL + (listR - listL) * 0.26f;
-    for (c = 1; c <= BP_COLS; c++)
-        colX[c + 1] = colX[1] + (listR - colX[1]) * ((float)c / (float)BP_COLS);
+    for (c = 1; c <= BC_COLS; c++)
+        colX[c + 1] = colX[1] + (listR - colX[1]) * ((float)c / (float)BC_COLS);
+    /* RTL mirrors the table about the list's centre: Action on the right. */
+    for (c = 0; c <= BC_COLS; c++)
+    {
+        colL[c] = rtl ? listL + listR - colX[c + 1] : colX[c];
+        colR[c] = rtl ? listL + listR - colX[c] : colX[c + 1];
+    }
 
     padName = PsyX_Pad_ConnectedControllerName();
     padType = PsyX_Pad_ConnectedControllerType();
@@ -1211,6 +885,9 @@ void Pc_BindPanel_Draw(void)
 #define TEXT_AT(t_, x_, yMid_, r_, g_, b_) \
     do { const BpText* _t = (t_); if (_t) { float _y = (yMid_) + (float)_t->h * 0.5f; \
         bp_quad(_t->tex, NX(x_), NY(_y), NX((x_) + _t->w), NY(_y - _t->h), (r_), (g_), (b_), dim); } } while (0)
+/* Text from the reading direction's starting edge: left x in LTR, right x in RTL. */
+#define TEXT_LEAD(t_, l_, rr_, yMid_, r_, g_, b_) \
+    do { const BpText* _s = (t_); if (_s) TEXT_AT(_s, rtl ? (rr_) - (float)_s->w : (l_), yMid_, r_, g_, b_); } while (0)
 
     /* Backdrop, panel, title band. */
     bp_quad(s_texWhite, NX(0.0f), NY(vpH), NX(vpW), NY(0.0f), 0.0f, 0.0f, 0.0f, 0.66f * dim);
@@ -1226,25 +903,26 @@ void Pc_BindPanel_Draw(void)
     }
 
     /* Which binds these are, and which controller is live. */
-    if (s_scheme)
+    if (BindCore_Scheme())
         snprintf(line, sizeof(line), "%s", Pc_LangQuickFill("Editing: alternate camera binds (current camera: {camera})",
                                                             "{camera}", Pc_LangQuick(Pc_ControlStyleLabel(s_style))));
     else
         snprintf(line, sizeof(line), "%s", Pc_LangQuick("Editing: classic camera binds"));
-    TEXT_AT(bp_text(line, pxSmall), listL, panelT - titleH - subH * 0.5f, 0.92f, 0.86f, 0.78f);
+    TEXT_LEAD(bp_text(line, pxSmall), listL, listR, panelT - titleH - subH * 0.5f, 0.92f, 0.86f, 0.78f);
     if (padName != NULL)
         snprintf(line, sizeof(line), "%s", Pc_LangQuickFill("Controller: {name}", "{name}", padName));
     else
         snprintf(line, sizeof(line), "%s", Pc_LangQuick("Controller: none connected"));
-    TEXT_AT(bp_text(line, pxSmall), listL, panelT - titleH - subH * 1.5f,
+    TEXT_LEAD(bp_text(line, pxSmall), listL, listR, panelT - titleH - subH * 1.5f,
             padName ? 0.72f : 0.60f, padName ? 0.84f : 0.60f, padName ? 0.72f : 0.62f);
 
     /* Column headings. */
     {
-        static const char* heads[BP_COLS + 1] = { "Action", "Keyboard", "Keyboard 2", "Controller", "Controller 2" };
+        static const char* heads[BC_COLS + 1] = { "Action", "Keyboard", "Keyboard 2", "Controller", "Controller 2" };
         float hy = panelT - titleH - 2.0f * subH - headH * 0.5f;
-        for (c = 0; c <= BP_COLS; c++)
-            TEXT_AT(bp_text(Pc_LangQuick(heads[c]), pxRow), colX[c] + pad * 0.4f, hy, 0.62f, 0.62f, 0.68f);
+        for (c = 0; c <= BC_COLS; c++)
+            TEXT_LEAD(bp_text(Pc_LangQuick(heads[c]), pxRow), colL[c] + pad * 0.4f, colR[c] - pad * 0.4f, hy,
+                      0.62f, 0.62f, 0.68f);
         bp_quad(s_texWhite, NX(listL), NY(listT + 1.0f), NX(listR), NY(listT), 1.0f, 1.0f, 1.0f, 0.14f * dim);
     }
 
@@ -1256,7 +934,7 @@ void Pc_BindPanel_Draw(void)
         float rt = listT - (float)shown * rowH;
         float rb = rt - rowH;
         float ym = (rt + rb) * 0.5f;
-        int   enabled = bp_row_enabled(i);
+        int   enabled = BindCore_RowEnabled(i);
         int   selRow  = (i == s_row);
 
         if (s_geoRows < 64)
@@ -1286,12 +964,13 @@ void Pc_BindPanel_Draw(void)
 
         {
             float lc = enabled ? 0.88f : 0.42f;
-            TEXT_AT(bp_text(Pc_LangQuick(s_rows[i].label), pxRow), colX[0] + pad * 0.4f, ym, lc, lc * 0.97f, lc * 0.94f);
+            TEXT_LEAD(bp_text(Pc_LangQuick(BindCore_Row(i)->label), pxRow), colL[0] + pad * 0.4f, colR[0] - pad * 0.4f, ym,
+                      lc, lc * 0.97f, lc * 0.94f);
         }
 
-        for (c = 0; c < BP_COLS; c++)
+        for (c = 0; c < BC_COLS; c++)
         {
-            float       cl = colX[c + 1], cr = colX[c + 2];
+            float       cl = colL[c + 1], cr = colR[c + 1];
             int         selCell = selRow && (c == s_col);
             const char* txt;
             float       r = 0.86f, g = 0.86f, b = 0.90f;
@@ -1302,11 +981,11 @@ void Pc_BindPanel_Draw(void)
                         0.42f, 0.16f, 0.12f, 0.85f * dim);
             }
             if (selCell && s_listen)
-                txt = Pc_LangQuick((c >= BP_PAD1) ? "Press a button..." : "Press a key...");
+                txt = Pc_LangQuick((c >= BC_PAD1) ? "Press a button..." : "Press a key...");
             else
                 txt = bp_cell_text(i, c, padType);
 
-            if (s_rows[i].key[c] == NULL || !enabled)
+            if (BindCore_Row(i)->key[c] == NULL || !enabled)
             {
                 r = g = b = 0.42f;
             }
@@ -1314,7 +993,7 @@ void Pc_BindPanel_Draw(void)
             {
                 r = g = b = 0.50f;
             }
-            else if (!(selCell && s_listen) && bp_is_duplicate(i, c))
+            else if (!(selCell && s_listen) && BindCore_IsDuplicate(i, c))
             {
                 r = 1.0f; g = 0.72f; b = 0.30f;
             }
@@ -1322,15 +1001,17 @@ void Pc_BindPanel_Draw(void)
             {
                 r = r * 0.3f + 0.7f; g = g * 0.3f + 0.7f; b = b * 0.3f + 0.7f;
             }
-            TEXT_AT(bp_text(txt, pxRow), cl + pad * 0.4f, ym, r, g, b);
+            TEXT_LEAD(bp_text(txt, pxRow), cl + pad * 0.4f, cr - pad * 0.4f, ym, r, g, b);
         }
     }
 
     /* Scroll hints. */
     if (s_scroll > 0)
-        TEXT_AT(bp_text(Pc_LangQuick("more above"), pxSmall), listR - pad * 4.0f, listT + headH * 0.5f, 0.55f, 0.55f, 0.60f);
+        TEXT_LEAD(bp_text(Pc_LangQuick("more above"), pxSmall), listR - pad * 4.0f, listL + pad * 4.0f, listT + headH * 0.5f,
+                  0.55f, 0.55f, 0.60f);
     if (s_scroll + s_visRows < BP_ROW_COUNT)
-        TEXT_AT(bp_text(Pc_LangQuick("more below"), pxSmall), listR - pad * 4.0f, listB - pxSmall * 0.6f, 0.55f, 0.55f, 0.60f);
+        TEXT_LEAD(bp_text(Pc_LangQuick("more below"), pxSmall), listR - pad * 4.0f, listL + pad * 4.0f, listB - pxSmall * 0.6f,
+                  0.55f, 0.55f, 0.60f);
 
     /* Footer: what the keys do right now. */
     {
@@ -1338,19 +1019,19 @@ void Pc_BindPanel_Draw(void)
         const char* hint2 = NULL;
         if (s_listen && s_row < BP_ROWS)
         {
-            if (s_col >= BP_PAD1)
+            if (s_col >= BC_PAD1)
             {
                 snprintf(line, sizeof(line), "%s", Pc_LangQuickFill("Press a controller button for {action}", "{action}",
-                                                                    Pc_LangQuick(s_rows[s_row].label)));
-                hint2 = Pc_LangQuick("Esc, or wait a few seconds, to cancel");
+                                                                    Pc_LangQuick(BindCore_Row(s_row)->label)));
+                hint2 = Pc_LangQuick("Del, or wait a few seconds, to cancel");
             }
             else
             {
                 snprintf(line, sizeof(line), "%s",
-                         Pc_LangQuickFill((s_rows[s_row].flags & BPF_MOUSE) ? "Press a key or mouse button for {action}"
+                         Pc_LangQuickFill((BindCore_Row(s_row)->flags & BCF_MOUSE) ? "Press a key or mouse button for {action}"
                                                                             : "Press a key for {action}",
-                                          "{action}", Pc_LangQuick(s_rows[s_row].label)));
-                hint2 = Pc_LangQuick("Esc to cancel");
+                                          "{action}", Pc_LangQuick(BindCore_Row(s_row)->label)));
+                hint2 = Pc_LangQuick("Del to cancel");
             }
             hint = line;
         }
@@ -1361,70 +1042,19 @@ void Pc_BindPanel_Draw(void)
             hint  = line;
             hint2 = Pc_LangQuick("Mouse: click a bind to change it, right-click to clear. Orange = used twice.");
         }
-        TEXT_AT(bp_text(hint, pxRow), panelL + pad, panelB + footH * 0.62f, 0.90f, 0.88f, 0.84f);
+        TEXT_LEAD(bp_text(hint, pxRow), panelL + pad, panelR - pad, panelB + footH * 0.62f, 0.90f, 0.88f, 0.84f);
         if (hint2)
-            TEXT_AT(bp_text(hint2, pxSmall), panelL + pad, panelB + footH * 0.24f, 0.62f, 0.62f, 0.68f);
+            TEXT_LEAD(bp_text(hint2, pxSmall), panelL + pad, panelR - pad, panelB + footH * 0.24f, 0.62f, 0.62f, 0.68f);
     }
 
     /* Publish geometry for Update's mouse hit-test. */
     s_vpW = vpW; s_vpH = vpH;
-    for (c = 0; c <= BP_COLS; c++) { s_geoColL[c] = colX[c]; s_geoColR[c] = colX[c + 1]; }
+    for (c = 0; c <= BC_COLS; c++) { s_geoColL[c] = colL[c]; s_geoColR[c] = colR[c]; }
     s_geoListL = listL;
     s_geoListR = listR;
     s_geoValid = (s_phase == BP_SHOWN);
 
-    /* Mouse cursor last, so it rides above the panel. */
-    if (!s_texCursor)
-    {
-        unsigned char rgba[32 * 32 * 4];
-        if (Pc_MouseCursor_SpriteRgba(rgba))
-        {
-            s_texCursor = bp_upload_rgba(rgba, 32, 32);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        }
-    }
-    if (s_texCursor && !Pc_ConfirmDialog_IsOpen())
-    {
-        float cx, cy, cw, ch;
-        if (Pc_MouseCursor_GlRect(vpW, vpH, &cx, &cy, &cw, &ch))
-            bp_quad(s_texCursor, NX(cx), NY(cy), NX(cx + cw), NY(cy - ch), 1.0f, 1.0f, 1.0f, 1.0f);
-    }
-
-    /* [PANELMISS] The panel vanishes from single presented frames. Hand the
-     * renderer's present-time readback one pixel of the red rule under the
-     * title -- opaque (0.47,0.11,0.08), so (120,28,20) whatever is behind the
-     * panel, and no scene pixel is near it -- plus the GL state this draw ran
-     * under, so a frame that comes out without the panel says whether the draw
-     * was rejected or the image was lost later. Only while fully shown: the
-     * fades change the colour. */
-    if (dim >= 1.0f)
-    {
-        extern int g_PsxPanelProbe[6], g_PsxPanelState[16];
-        GLint     iv = 0, box[4] = { 0, 0, 0, 0 }, cvp[4] = { 0, 0, 0, 0 };
-
-        g_PsxPanelProbe[0] = 1;
-        g_PsxPanelProbe[1] = vp[0] + (int)(panelL + 8.0f);
-        g_PsxPanelProbe[2] = vp[1] + (int)(panelT - titleH - 1.0f);
-        g_PsxPanelProbe[3] = 120; g_PsxPanelProbe[4] = 28; g_PsxPanelProbe[5] = 20;
-
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &iv); g_PsxPanelState[0] = iv;
-        g_PsxPanelState[1] = glIsEnabled(GL_SCISSOR_TEST) ? 1 : 0;
-        glGetIntegerv(GL_SCISSOR_BOX, box);
-        g_PsxPanelState[2] = box[0]; g_PsxPanelState[3] = box[1];
-        g_PsxPanelState[4] = box[2]; g_PsxPanelState[5] = box[3];
-        g_PsxPanelState[6] = glIsEnabled(GL_STENCIL_TEST) ? 1 : 0;
-        glGetIntegerv(GL_STENCIL_FUNC, &iv);       g_PsxPanelState[7] = iv;
-        glGetIntegerv(GL_STENCIL_REF, &iv);        g_PsxPanelState[8] = iv;
-        glGetIntegerv(GL_STENCIL_VALUE_MASK, &iv); g_PsxPanelState[9] = iv;
-        glGetIntegerv(GL_VIEWPORT, cvp);
-        g_PsxPanelState[10] = cvp[2]; g_PsxPanelState[11] = cvp[3];
-        g_PsxPanelState[12] = glIsProgram(s_prog) ? 1 : 0;
-        g_PsxPanelState[13] = glIsTexture(s_texWhite) ? (int)s_texWhite : -(int)s_texWhite;
-        g_PsxPanelState[14] = (int)glGetError();
-        g_PsxPanelState[15] = (int)s_phase;
-    }
-
+#undef TEXT_LEAD
 #undef TEXT_AT
 #undef NX
 #undef NY

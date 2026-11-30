@@ -8,8 +8,15 @@
  * and add a migration whenever you change a default that is written to config.cfg.
  *   1: world_vscale default 1.0 -> 1.08 (DuckStation-match vertical FOV).
  *   2: crt_aspect_trim default 0.98 -> 1.06, so Simple's default shape equals
- *      Advanced's (hfov 1.00, vfov 1.08) again -- they diverged at vfov 1.08. */
-#define PC_CONFIG_VERSION 3
+ *      Advanced's (hfov 1.00, vfov 1.08) again -- they diverged at vfov 1.08.
+ *   3: menu_fps_unlock default 1 -> 0 (menus count input per frame).
+ *   4: allow_loose_files default 0 -> 1, mobile only (no launcher to turn it on).
+ *      Desktop configs are stamped forward with no value change.
+ *   5: fps_cap default 30 -> 60, mobile only. Desktop keeps 30.
+ *   6: pad_reload / pad_quick_turn default NONE -> rightshoulder / leftshoulder,
+ *      filled only where the slot was unbound. (4 and 5 live on the mobile
+ *      branches; numbering is shared so a merge never reuses a step.) */
+#define PC_CONFIG_VERSION 9
 
 /* Minimap size range, as a percentage of the built-in MM_SIZE. The top end is a
  * little larger than the stock panel; the bottom end is a bit over half of it. */
@@ -51,19 +58,28 @@ typedef struct {
     int fullscreen;      /* 0 = windowed, 1 = exclusive fullscreen, 2 = borderless (desktop) */
     int confineCursor;   /* keep the pointer inside the window while focused, fullscreen/borderless only (config key: confine_cursor) */
     int disableCulling;  /* 1 = render all objects regardless of view angle */
+    int worldVisibility; /* fog below 1.0 only: 1 = the whole town draws, 0 = the game's own far
+                          * caps. Saved, so raising and lowering the fog again keeps the choice
+                          * (config key: world_visibility) */
     int drawDistancePct; /* per-poly far cap as a % of vanilla ~61u; 200 = ~122u. Worth raising with fog turned down */
     int preloadChunks;   /* 1 = load all IPD chunks at map init instead of streaming */
     int vsync;           /* 0 = off (uncapped), 1 = on, -1 = adaptive */
     int refreshRate;     /* target refresh rate in hz (0 = display default); fullscreen only */
+    /* Frame interpolation: the game keeps its fps cap and the frames in
+     * between are synthesised up to frameInterpFps (0 = display refresh).
+     * 2 = reprojection-error view. Needs PGXP (config keys: frame_interp,
+     * frame_interp_fps). */
+    int frameInterp;
+    int frameInterpFps;
     int fpsCap;          /* gameplay fps cap: 0 = uncapped, 30 = PSX-accurate, 60 = smooth */
     int weatherSimHz;      /* rain/snow simulation rate: 60 (default) steps it once per rendered
                             * frame, 30 locks it to the console's cadence. Only the frame-stepped
                             * parts differ (snow's random walk, spawn/rest counters, the wind
                             * ramp); fall speed and wind are delta-scaled either way.
                             * (config key: weather_sim_hz, console: WEATHERHZ) */
-    int cutsceneLineGapMs; /* min silence (ms) between cutscene voice lines — simulates PSX CD
-                            * seek latency so tightly-timed lines don't run together. Applied as a
-                            * MINIMUM (never shortens an authored gap). 0 = off. Default 300. */
+    int cutsceneLineGapMs; /* Dialog Pause: the console's wait before each voiced line (stop and
+                            * play tasks, CD seek), replayed by xa_seek_model.c. A scale, not a
+                            * length: 300 is the console, 150 half of it, 600 double, 0 off. */
     /* "Dark Harry" easter egg (pc_dark_harry.c), NOT original-game behaviour.
      * darkHarry 0 = off entirely. afkSec = seconds of no input before he
      * appears; distance = how far out, in world units, which wants to be the
@@ -102,6 +118,13 @@ typedef struct {
      * express. Default on. */
     int dithering;
 
+    /* Where the dither's 4x4 cells fall (config key: dither_resolution):
+     * 0 = one cell per PSX pixel, on the PSX image's grid; N = square cells,
+     * N of them down the 3D view; -1 = one per rendered pixel. Default 480,
+     * the nearest choice to the fixed two-pixel cell of earlier builds at
+     * 1080p. */
+    int ditherResolution;
+
     /* Texture filtering, dither excluded (config key: texture_filter):
      * 0 = off (point), 1 = bilinear, 2 = trilinear, 3..6 = anisotropic
      * 2x/4x/8x/16x. */
@@ -117,6 +140,9 @@ typedef struct {
      * picture in the window. width/height are then only the window size. Off
      * by default (config key: native_resolution). */
     int nativeResolution;
+    /* Internal render size as a fraction of the window (or of the borderless
+     * render size), 0.25..1.0; ignored by Native (PSX) (config key: render_scale). */
+    float renderScale;
     int widescreenMode;  /* 0 = pillarbox (PSX-faithful, default), 1 = Hor+ (extra side content), 2 = stretch */
     int menuPillarbox;   /* 1 = pillarbox 2D screens (menus/load) with 4:3 black bars instead of stretching to fill (config key: menu_pillarbox) */
     int allowLooseFiles; /* 1 = scan gamedata/load/{folder}/{name}.{ext} before CD read (texture mod support) */
@@ -178,18 +204,24 @@ typedef struct {
                            * one-vblank wait. (config key: menu_fps_unlock) */
     int lowHealthGlow;    /* 1 = pulsing red edge glow while health is low (config key: low_health_glow); off by default */
     int bulletDecals;     /* 1 = bullet-hole decals where player gunfire hits world geometry
-                           * (gamedata/decal.png; up to 64 FIFO, cleared on map load)
+                           * (gamedata/image/decal.png; up to 64 FIFO, cleared on map load)
                            * (config key: bullet_decals) */
+    int gamepadIcons;     /* e_GlyphSet: 0 Auto, 1 PS Classic, 2 PS Modern, 3 Xbox, 4 Nintendo, 5 Steam
+                           * (gamedata/icons/input_glyphs.png; config key: gamepad_icons) */
     int globalCharaPool;  /* 1 = global chara/asset pool: every monster's model+anim+texture stays
                            * resident PC-side (virtual GL texture slots) and chara_global.dll backfills
                            * AI update funcs, so console SPAWN works for every type in any map. Native
                            * maps keep their native slots/variants; 0 = vanilla 3-types-per-map.
                            * (config key: global_chara_pool; docs/Global_Chara_Pool.md) */
-    int wholeMapExteriors; /* EXPERIMENTAL, default 0: texture + draw every loaded exterior chunk (whole
-                            * town resident — combine with fogstr to see it). Costs draw time and shows
-                            * geometry vanilla never rendered at once. Requires preload_chunks and
+    int wholeMapExteriors; /* 0 off, 1 on, 2 auto (default): texture + draw every loaded exterior chunk
+                            * (whole town resident). Auto engages only while fog strength is below 1.0,
+                            * since denser fog hides it anyway. Requires preload_chunks and
                             * resident_textures. (config key: whole_map_exteriors) */
     int usePgxp;         /* 1 = enable PGXP precision/perspective-correct textures (work-in-progress) */
+    /* 1 = with PGXP on, snow flakes take its sub-pixel placement (thin tilted
+     * slivers, as an emulator with PGXP shows them); 0 = they keep the look
+     * they have with PGXP off. (config key: pgxp_snow) */
+    int pgxpSnow;
     int itemDepthProbe;  /* DIAGNOSTIC, default 0: one-shot [ITEMDEPTH] dump per item-screen entry
                           * (pickup take-screen / inventory carousel / puzzle). Logs, per item
                           * primitive, its submission index, GTE SZ, IR0, OT bucket, whether
@@ -232,7 +264,11 @@ typedef struct {
     float flashlightSize;       /* per-pixel flashlight cone coverage multiplier, 0..3 (config key: flashlight_size) */
     float flashlightIntensityFps; /* per-pixel flashlight brightness in FPS mode, 0..3 (config key: flashlight_intensity_fps) */
     float flashlightSizeFps;      /* per-pixel flashlight coverage in FPS mode, 0..3 (config key: flashlight_size_fps) */
+    int   flashlightFollowAimFps; /* FPS: the beam follows the view (config key: flashlight_follow_aim_fps, F10 row while in first person) */
+    int   flashlightFollowAim;    /* TPS/OTS: the beam follows the camera fully while aiming and by pitch only otherwise (config key: flashlight_follow_aim, console FLASHLIGHTAIM, F10 row) */
     float postProcessIntensity; /* post-process effect mix, 0..1 (config key: post_process_intensity) */
+    float postProcessScale;     /* resolution the looks draw their pixel-sized detail at, 0.1..1 of the window (config key: post_process_scale; console only) */
+    int   quickSaveBoss;        /* 1 = quick save and the pause menu's Save work during a boss fight (config key: quicksave_boss; console only, default 0) */
     float tonemapIntensity;     /* tone-map mix, 0..1 (config key: tonemap_intensity) */
     /* Image adjustments applied to the final frame every time (independent of the
      * post_process filter). 1.0 = neutral for all three. Driven by the in-game
@@ -281,13 +317,33 @@ typedef struct {
     int immersiveFpsHeadTracking; /* 1 = FPS view direction follows Harry's animated head-bone rotation (idle sway/lean), mouse layered on top (config key: immersive_fps_head_tracking) */
     int control2d;          /* 1 = 2D screen-relative movement (input aligns with the camera; Harry turns to face the move direction) under ALL non-FPS camera styles (config key: control_2d) — an Experiment, off by default */
     int control2dSnap;      /* 1 = 2D control snaps Harry instantly to the input direction instead of turning into it (config key: control_2d_snap); default 0 */
+    int control2dHold;      /* 1 = under the fixed cameras a held 2D direction keeps its world line while the camera turns (config key: control_2d_hold); 0 = re-read from the picture every frame */
     int disableDpadMovement; /* 1 = the controller D-pad no longer drives movement, freeing those D-pad inputs to be bound to other actions (config key: disable_dpad_movement); default 0 */
     int menuFilter;          /* 1 = bilinear-filter menus / 2D screens, independent of the in-game texture Filtering mode; default 0 (config key: menu_filter) */
     int minimap;             /* minimap overlay: 0 = off, 1 = square, 2 = circle (config key: minimap); default 0 */
     int anisoLevel;          /* max anisotropic taps, 1..16 (config key: aniso_level); default 8 */
     int shadowMapSize;       /* flashlight shadow-map resolution, 256..8192 (config key: shadow_resolution); default 1024 */
+    int rtShadows;           /* 1 = ray-traced flashlight shadows in place of the shadow map, where the renderer and GPU can (config key: rt_shadows); default 0 */
+    int rtReflections;       /* 1 = ray-traced reflections on the surfaces gamedata/rt_materials.txt names (config key: rt_reflections); default 0 */
+    int rtAo;                /* 1 = ray-traced ambient occlusion (config key: rt_ao); default 0 */
+    int rtAoSamples;         /* occlusion rays per pixel, 1..16 (config key: rt_ao_samples); default 4 */
+    int rtDenoise;           /* blend ray-traced shadows and occlusion over frames (config key: rt_denoise); default 1 */
+    int rtGi;                /* the flashlight's light bouncing off what it lights (config key: rt_gi); default 0 */
+    int rtGiSamples;         /* bounce rays per pixel, 1..8 (config key: rt_gi_samples); default 2 */
+    float rtGiStrength;      /* bounce light scale, 0..10 (config key: rt_gi_strength); default 5.0 */
+    float rtAoStrength;      /* how dark a fully closed-in corner gets, 0..1 (config key: rt_ao_strength); default 0.8 */
+    float rtAoRadius;        /* how far a surface looks for what closes it in, world units of 1/256 m (config key: rt_ao_radius); default 256 */
+    int rtHalfRes;           /* 1 = the ray tracer works at half the picture's size each way (config key: rt_half_resolution); default 0 */
+    int rtShadowSamples;     /* shadow rays per pixel, 1..16 (config key: rt_shadow_samples); default 4 */
+    float rtShadowSoftness;  /* flashlight lens radius the shadow rays sample, view units; 0 = hard shadows (config key: rt_shadow_softness); default 10 */
     int minimapCorner;       /* minimap screen corner: 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right (config key: minimap_corner); default 0 */
+    int fpsDisplay;          /* FPS counter: 0 = off, 1 = top-left, 2 = top-right, 3 = bottom-left, 4 = bottom-right (config key: fps_display); default 0 */
     int minimapShape;        /* DEPRECATED, folded into `minimap`; still read to migrate old configs (config key: minimap_shape) */
+    /* Simple mode: the launcher and the in-game menus show quality presets in
+     * place of the individual graphics settings. A preset is only a set of
+     * values for those settings, in this same config; when they no longer
+     * match one, the preset shown is Custom. */
+    int simpleMode;          /* config key: simple_mode */
     int configVersion;       /* PC_CONFIG_VERSION the file was last written at; 0 = pre-versioning. Drives the default-migration in PcConfig_Load (config key: config_version) */
     float minimapScale;      /* minimap size percentage, MINIMAP_SCALE_MIN..MAX (config key: minimap_scale); default 100 */
     int enablePlugins;       /* 1 = load plugins/*.dll gameplay plugins at boot; 0 = never touch them (config-only key: enable_plugins); default 0 -- a DLL runs arbitrary code, so the surface is strictly opt-in */
@@ -381,8 +437,9 @@ typedef struct {
     char keyGfxPrev[24];
     char keyGfxNext[24];
     /* PC-only: exit-game bind (title/menu = quit, in-game = warm-reboot to
-     * title). Default Escape; rebindable/unbindable like any other global bind
-     * (config key: key_exit_game). */
+     * title). Unbound by default (Escape is the second Pause key instead: one
+     * stray press of it threw the game in progress away); bindable like any
+     * other global bind (config key: key_exit_game). */
     char keyExitGame[24];
 
     /* Text language for PAL/European discs: 0=en 1=de 2=fr 3=es 4=it (config
@@ -452,7 +509,7 @@ typedef struct {
      * lisa, cybil, kaufmann, dahlia. Swaps the player's rendered model while
      * keeping Harry's animations/gameplay; also cycled in-game with - / = while
      * the keyframe viewer is on, or the console PLAYAS command. */
-    char playerCharacter[16];
+    char playerCharacter[48];
 
     /* Raise the pitch of Harry's OWN VOICE sound effects — his hurt cries,
      * death screams, landing grunt and low-HP breathing — while playing as one
@@ -519,6 +576,36 @@ typedef struct {
      * worth more than a rebuild. (config key: dream_blur; console: dreamblur) */
     int  dreamBlur;
 
+    /* Skinned replacement characters: 1 = lit per pixel (the game's own
+     * lights evaluated per fragment, plus the model's normal map), 0 = per
+     * vertex like the stock characters. Applies live.
+     * (config key: chara_per_pixel_light) */
+    int  charaPerPixelLight;
+
+    /* The game's own human characters blink, move their mouths to their
+     * voice lines and breathe: their face and chest drawn from the port's
+     * gamedata/builtin/CHARA models instead of the stock parts. A replacement
+     * in load/CHARA still takes over. Applies live. Off by default while the
+     * joins are checked; the first build's key, chara_face_anim, shipped on
+     * with gaps at the joints and is ignored, so everyone starts off.
+     * (config key: chara_face_anim2) */
+    int  charaFaceAnim;
+
+    /* Stock world and characters lit per pixel: the GTE light sum the PSX runs
+     * per vertex, run per fragment instead. Off by default; applies live.
+     * (config key: per_pixel_lighting) */
+    int  perPixelLighting;
+
+    /* Fill light on characters lit per pixel, so their shape and normal maps
+     * read in flat daylight and dim rooms: 0 off, 1 low, 2 medium, 3 high.
+     * (config key: hero_light) */
+    int  heroLight;
+
+    /* 1 keeps that fill on while the flashlight is lit; 0 (default) drops it
+     * then, since the beam already lights the character and the two together
+     * read as a double light. (config key: hero_light_flashlight) */
+    int  heroLightWithFlashlight;
+
     /* Strength of that blur: the gain of its feedback loop, 0 to 1. 1.0 is
      * hardware, where the overlay's own 50/50 composite is the only decay.
      * Lower fades the ghost faster. (config key: dream_blur_strength) */
@@ -529,6 +616,28 @@ typedef struct {
      * itself is never slowed, the new area just waits. 0 = no minimum.
      * (config key: load_screen_min; console: loadmin) */
     float loadScreenMin;
+
+    /* 1 = in FPS, show the crosshair only while aiming (weapon raised), like
+     * TPS/OTS. 0 = always shown in FPS (default, the previous behaviour).
+     * Appended last so plugins built against the earlier layout still read the
+     * fields above. (config key: crosshair_fps_aim_only) */
+    int crosshairFpsAimOnly;
+
+    /* 1 = a skinned glTF replacement of Harry falls as a ragdoll when he dies,
+     * pushed along the last hit. Stock models are never affected.
+     * (config key: ragdoll) */
+    int ragdoll;
+
+    /* 1 = no crosshair while a melee weapon, or nothing, is equipped, in every
+     * camera; guns keep it. (config key: crosshair_hide_melee) */
+    int crosshairHideMelee;
+
+    /* Reloading a gun. 0 = only the reload button reloads (a touchscreen,
+     * which has no reload button, still reloads after a dry fire); 1 = a dry
+     * fire on an empty clip reloads, with the animation, in every camera (the
+     * default); 2 = the original game: 1, and the clip also fills from the
+     * reserve the moment the gun is raised, silently. (config key: auto_reload) */
+    int autoReload;
 } s_PcConfig;
 
 extern s_PcConfig g_PcConfig;
@@ -537,6 +646,17 @@ extern s_PcConfig g_PcConfig;
  * street room, whole_map_exteriors + preload_chunks + resident_textures all
  * on. Implemented in bodyprog_80040B74.c (needs g_Map/g_SavegamePtr). */
 int Pc_WholeMapDrawActive(void);
+/* whole_map_exteriors resolved against the live fog strength (auto mode)
+ * and PGXP, which the far band's depth test needs. */
+int Pc_WholeMapEnabled(void);
+/* The far cap under world_visibility: no cap while it is on and the fog is
+ * below 1.0, otherwise `stock`. */
+int Pc_WorldVisCap(int stock);
+/* Fog thinned below 1.0: the world is visible past where monsters spawn and
+ * despawn, so npc_main.c moves both out of the camera's view. */
+int Pc_LongViewActive(void);
+/* World point (Q12 x/z) inside the camera's horizontal view cone. */
+int Pc_WorldPointInView(int x, int z);
 
 /* Apply a flashlight mode (0..3, see flashlightMode) to the config + all PsyX
  * globals. Swaps flashlight_intensity/size between the two per-pixel styles'
@@ -566,6 +686,32 @@ void PcConfig_SaveMapName(const char* mapName);
  * (control_style) and to publish game-owned lists (control_styles) so the
  * launcher reflects whatever the installed build supports. */
 void PcConfig_SaveKeyValue(const char* key, const char* value);
+
+/* The RTX presets are Normal, High and Ultra with ray-traced shadows,
+ * reflections and ambient occlusion on: RTX Normal traces at half size with
+ * few rays, RTX Ultra at full size with the most. They are offered only where
+ * the ray tracer is built (the Windows desktop build); PC_SIMPLE_COUNT is the
+ * number of presets this build offers. */
+enum { PC_SIMPLE_CUSTOM = -1, PC_SIMPLE_ORIGINAL = 0, PC_SIMPLE_LOW, PC_SIMPLE_NORMAL, PC_SIMPLE_HIGH, PC_SIMPLE_ULTRA,
+       PC_SIMPLE_RTX_NORMAL, PC_SIMPLE_RTX_HIGH, PC_SIMPLE_RTX, PC_SIMPLE_ALL };
+#if defined(_WIN32) && !defined(SH_UWP)
+#define PC_SIMPLE_COUNT PC_SIMPLE_ALL
+#else
+#define PC_SIMPLE_COUNT PC_SIMPLE_RTX_NORMAL
+#endif
+/* The preset the graphics settings match now, or PC_SIMPLE_CUSTOM. */
+int  PcConfig_SimplePresetDetect(void);
+/* Set the graphics settings to a preset and save them. Window mode and size
+ * are not part of a preset. */
+void PcConfig_SimplePresetApply(int preset);
+/* A preset applied before the window existed (a new player's) sets its render
+ * scale here, once the display's size is known. Call after PsyX_Initialise. */
+void PcConfig_SimpleAfterVideo(void);
+/* Builds with no launcher (phones, the browser): 1 while a player whose config
+ * is from before the presets has yet to be told about them, once ever. */
+extern int g_PcSimpleOfferPending;
+/* The offer is on screen: never ask again. */
+void PcConfig_SimpleOfferShown(void);
 
 /* Set the FMV/voice (XA) master volume [0,1]: clamps, updates g_PcConfig +
  * the live XA source gain, and persists `xa_volume`. Used by the options menu

@@ -7,9 +7,12 @@
 #include <string.h>
 #include <SDL_scancode.h>
 #include <SDL_keyboard.h>
+#include <SDL_version.h>
 #include <SDL_timer.h>
 #include <SDL_mouse.h>     /* console pointer + click-drag selection */
 #include <SDL_clipboard.h> /* console Ctrl+C / Ctrl+V */
+#include <SDL_events.h>    /* SDL_EventState: console text input */
+#include <PsyX/PsyX_public.h>
 #include <stdlib.h> /* exit() for the console `quit` command */
 #include "bodyprog/bodyprog.h"
 #include "sh_log.h"
@@ -119,6 +122,7 @@ int g_PcConsoleSwallowInput = 0;
 #define INPUT_BUF_CAP    (LINE_LEN - 4) /* room for "> " + "_" */
 static char          s_input_buf[INPUT_BUF_CAP];
 static int           s_input_len = 0;
+static int           s_input_cur = 0; /* caret, 0..s_input_len */
 
 /* Console command history: Up/Down recall recently entered commands. */
 #define CONSOLE_HIST_MAX 8
@@ -132,6 +136,7 @@ static void Console_LoadHist(int nav) {
     strncpy(s_input_buf, s_hist[idx], INPUT_BUF_CAP - 1);
     s_input_buf[INPUT_BUF_CAP - 1] = '\0';
     s_input_len = (int)strlen(s_input_buf);
+    s_input_cur = s_input_len;
 }
 static unsigned char s_prev_keys[128]; /* must cover arrow keys (scancodes 79-82) */
 
@@ -476,6 +481,40 @@ static void push_console(const char* line)
  * window). The menu mouse-cursor system gates itself off on this so clicks
  * in the console never leak hover/click injections into whatever menu is
  * underneath. */
+/* Escape is the second Pause key by default, and it is also how every overlay
+ * is backed out of or closed. A press that an overlay was open for belongs to
+ * the overlay: without this the same press went on to pause the game (or, in
+ * the pause menu, to unpause it) under the screen it had just closed. True
+ * from that press until a frame after the key is up, since the keyboard's pad
+ * bits trail the key array by a frame. */
+int Pc_EscapeOwnedByOverlay(void)
+{
+    extern int g_PcQuickOptionsActive;
+    extern int Pc_BindPanel_IsOpen(void);
+    extern int Pc_ControlsScreen_IsOpen(void);
+    extern int Pc_AchScreen_IsOpen(void);
+    extern int Pc_TitleAchievementsActive(void);
+    extern int Pc_CharaSelect_IsOpen(void);
+    static int   s_owned = 0;
+    const Uint8* ks      = SDL_GetKeyboardState(NULL);
+    const int    held    = ks != NULL && ks[SDL_SCANCODE_ESCAPE];
+
+    if (held)
+    {
+        if (g_PcConsoleInputActive || g_PcQuickOptionsActive || Pc_BindPanel_IsOpen() ||
+            Pc_ControlsScreen_IsOpen() || Pc_AchScreen_IsOpen() || Pc_TitleAchievementsActive() ||
+            Pc_CharaSelect_IsOpen())
+        {
+            s_owned = 2;
+        }
+    }
+    else if (s_owned > 0)
+    {
+        s_owned--;
+    }
+    return s_owned > 0;
+}
+
 int Pc_ConsoleIsOpen(void)
 {
     return s_console_open;
@@ -540,6 +579,37 @@ static void Console_CopySelection(void)
     SDL_SetClipboardText(out);
 }
 
+static void Console_InsertChar(char c)
+{
+    if (s_input_len >= INPUT_BUF_CAP - 1)
+        return;
+    memmove(&s_input_buf[s_input_cur + 1], &s_input_buf[s_input_cur], (size_t)(s_input_len - s_input_cur + 1));
+    s_input_buf[s_input_cur++] = c;
+    s_input_len++;
+    s_console_dirty = 1;
+}
+
+/* Press edge, then after a short delay a steady 25/sec while held -- the
+ * text-editor feel Backspace already had, shared by the caret keys. */
+static int Console_KeyRepeat(const Uint8* ks, const Uint8* prev, int sc, Uint32* press, Uint32* last)
+{
+    Uint32 now;
+
+    if (!ks[sc])
+        return 0;
+    now = SDL_GetTicks();
+    if (!prev[sc]) {
+        *press = now;
+        *last  = now;
+        return 1;
+    }
+    if (now - *press >= 350 && now - *last >= 40) {
+        *last = now;
+        return 1;
+    }
+    return 0;
+}
+
 static void Console_Paste(void)
 {
     char*       clip = SDL_GetClipboardText();
@@ -555,11 +625,114 @@ static void Console_Paste(void)
             continue;
         if (c >= 'a' && c <= 'z')
             c -= 32; /* commands arrive uppercase */
-        s_input_buf[s_input_len++] = (char)c;
+        Console_InsertChar((char)c);
     }
-    s_input_buf[s_input_len] = '\0';
     s_console_dirty = 1;
     SDL_free(clip);
+}
+
+/* Typed characters come from SDL_TEXTINPUT, i.e. Windows' own WM_CHAR, so they
+ * follow the active keyboard layout (QWERTZ's Y and Z, AltGr symbols). NULL is
+ * PsyCross's Backspace notification; the console handles Backspace itself. */
+static int s_textEver;   /* a text event has arrived this session */
+static int s_textFrame;  /* characters delivered since the last update */
+
+static void Console_OnText(const char* s)
+{
+    if (s == NULL || !g_PcConsoleInputActive)
+        return;
+    s_textEver = 1;
+    for (; *s; s++) {
+        s_textFrame++;
+        unsigned char c = (unsigned char)*s;
+        if (c < 32 || c > 126)
+            continue;
+        if (c == ' ' && s_input_cur == 0)
+            continue;
+        if (c >= 'a' && c <= 'z')
+            c -= 32; /* commands arrive uppercase */
+        Console_InsertChar((char)c);
+    }
+}
+
+/* Text events only while the console takes input, and never with the IME
+ * attached: SDL_StopTextInput detaches it (main_pc.c), and enabling only the
+ * event state keeps WM_CHAR flowing without re-attaching it. SDL re-attaches
+ * the IME itself when the window regains focus with text events on, so that
+ * case is undone here too -- otherwise a CJK IME would swallow the console key
+ * and the console could not be closed. */
+static void Console_SyncTextInput(void)
+{
+    static int s_on      = 0;
+    static int s_focused = 1;
+    int        focused   = SDL_GetKeyboardFocus() != NULL;
+
+    if (g_PcConsoleInputActive != s_on || (s_on && focused && !s_focused)) {
+        SDL_version v;
+
+        g_cfg_gameOnTextInput = Console_OnText;
+        SDL_GetVersion(&v);
+        SDL_StopTextInput();
+        if (g_PcConsoleInputActive) {
+            /* On SDL3 (the SDL2.dll beside the exe is sdl2-compat, which
+             * reports a patch level of 50 and up) nothing is typed unless text
+             * input is started: the event state alone, which real SDL2
+             * honours, delivers no characters there, and the console took no
+             * keyboard input at all. */
+            if (v.patch >= 50)
+                SDL_StartTextInput();
+            SDL_EventState(SDL_TEXTINPUT, SDL_ENABLE);
+        }
+        s_on = g_PcConsoleInputActive;
+    }
+    s_focused = focused;
+}
+
+/* Should text events not arrive at all (a backend that needs something else
+ * again, a browser that sends none), typing still works: until the first one
+ * is seen, a printable key that went down with no character delivered for it
+ * is taken from the key itself, in its layout's letter. */
+static void Console_KeyFallback(const Uint8* ks, const unsigned char* prev, int consoleSc)
+{
+    static const char shifted[] = ")!@#$%^&*(";
+    int sc, shift = ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
+    int got = s_textFrame;
+
+    s_textFrame = 0;
+    if (s_textEver || got > 0 || !g_PcConsoleInputActive || ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL] ||
+        ks[SDL_SCANCODE_LALT] || ks[SDL_SCANCODE_RALT])
+        return;
+    for (sc = SDL_SCANCODE_A; sc <= SDL_SCANCODE_SLASH; sc++) {
+        SDL_Keycode k;
+        char        c[2] = { 0, 0 };
+
+        if (!ks[sc] || prev[sc] || (sc >= SDL_SCANCODE_RETURN && sc <= SDL_SCANCODE_TAB))
+            continue;
+        if (sc == consoleSc)
+            continue;
+        k = SDL_GetKeyFromScancode((SDL_Scancode)sc);
+        if (k < 32 || k > 126)
+            continue;
+        c[0] = (char)k;
+        if (shift && k >= '0' && k <= '9')
+            c[0] = shifted[k - '0'];
+        else if (shift && k == '-')
+            c[0] = '_';
+        else if (shift && k == '=')
+            c[0] = '+';
+        else if (shift && k == '/')
+            c[0] = '?';
+        else if (shift && k == ';')
+            c[0] = ':';
+        else if (shift && k == 39)
+            c[0] = 34;
+        {
+            int ever = s_textEver;
+            Console_OnText(c);
+            s_textEver  = ever;
+            s_textFrame = 0;
+        }
+    }
 }
 
 /* PsyCross asks SDL for a CORE profile context (PsyX_render.cpp), and these
@@ -887,8 +1060,19 @@ static void overlay_update_texture(void)
 
     {
         char prompt[LINE_LEN];
-        snprintf(prompt, LINE_LEN, "> %s_", s_input_buf);
+        int caretCol = 2 + s_input_cur;
+        int x, y;
+        snprintf(prompt, LINE_LEN, "> %s", s_input_buf);
         overlay_render_row(s_vis_rows, prompt);
+        if (caretCol < CON_COLS) {
+            for (y = GLYPH_H - 2; y < GLYPH_H; y++)
+                for (x = 0; x < GLYPH_W; x++) {
+                    s_pixels[s_vis_rows * GLYPH_H + y][caretCol * GLYPH_W + x][0] = 255;
+                    s_pixels[s_vis_rows * GLYPH_H + y][caretCol * GLYPH_W + x][1] = 255;
+                    s_pixels[s_vis_rows * GLYPH_H + y][caretCol * GLYPH_W + x][2] = 255;
+                    s_pixels[s_vis_rows * GLYPH_H + y][caretCol * GLYPH_W + x][3] = 255;
+                }
+        }
     }
 
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, TEX_W, TEX_H,
@@ -1325,6 +1509,91 @@ static void collvis_render_lines(void)
     glDrawArrays(GL_LINES, 0, nv / 5);
 }
 
+/* One centred line on a black window, presented at once: for a wait at
+ * start-up, before the game has drawn a frame of its own. */
+void DbgOverlay_BootMessage(const char* line)
+{
+    extern SDL_Window* g_window;
+    char      saved[TOAST_MAX][LINE_LEN];
+    int       savedCount = s_toast_count;
+    int       w = 0, h = 0, scale, len;
+    float     x0, y0, clear[4];
+    GLint     vp[4], prevProg, prevTex, prevVao, prevVbo, prevFb, prevSrc, prevDst, prevActive;
+    GLboolean prevDepth, prevBlend, prevScissor;
+
+    SDL_GL_GetDrawableSize(g_window, &w, &h);
+    if (w <= 0 || h <= 0)
+        return;
+
+    /* Saved before the overlay sets itself up: that leaves its own vertex
+     * array, buffer and texture bound, and the renderer's first frame would
+     * draw through them. */
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFb);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &prevSrc);
+    glGetIntegerv(GL_BLEND_DST_RGB, &prevDst);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    prevDepth   = glIsEnabled(GL_DEPTH_TEST);
+    prevBlend   = glIsEnabled(GL_BLEND);
+    prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+
+    if (!s_gl_inited)
+        overlay_gl_init();
+
+    memcpy(saved, s_toast, sizeof(saved));
+    strncpy(s_toast[0], line, LINE_LEN - 1);
+    s_toast[0][LINE_LEN - 1] = 0;
+    s_toast_count = 1;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, w, h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(s_prog);
+    glUniform1i(s_u_tex, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(s_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
+
+    scale = h / 360;
+    if (scale < 2)
+        scale = 2;
+    len = (int)strlen(s_toast[0]);
+    x0  = -(float)(len * GLYPH_W * scale) / (float)w;
+    y0  = (float)(GLYPH_H * scale) / (float)h;
+    toast_build_texture(255);
+    draw_panel(s_toast_tex, x0, y0, x0 + 2.0f * (float)(TOAST_TEX_W * scale) / (float)w,
+               y0 - 2.0f * (float)(TOAST_TEX_H * scale) / (float)h);
+    SDL_GL_SwapWindow(g_window);
+
+    memcpy(s_toast, saved, sizeof(saved));
+    s_toast_count = savedCount;
+
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevVbo);
+    glBindVertexArray((GLuint)prevVao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
+    glActiveTexture((GLenum)prevActive);
+    glUseProgram((GLuint)prevProg);
+    glBlendFunc((GLenum)prevSrc, (GLenum)prevDst);
+    if (!prevBlend) glDisable(GL_BLEND);
+    if (prevDepth) glEnable(GL_DEPTH_TEST);
+    if (prevScissor) glEnable(GL_SCISSOR_TEST);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFb);
+}
+
 void DbgOverlay_PushLine(const char* line)
 {
     push_console(line);
@@ -1461,6 +1730,7 @@ void DbgOverlay_Update(void)
             if (s_console_open) {
                 g_PcConsoleInputActive = 1;
                 s_input_len            = 0;
+                s_input_cur            = 0;
                 s_input_buf[0]         = '\0';
                 s_scroll               = 0;
                 s_console_apply_until  = 0;
@@ -1494,7 +1764,11 @@ void DbgOverlay_Update(void)
      * command would fire whatever its letters are bound to. */
     {
         extern int g_PcQuickOptionsActive;
-        if (!s_console_open && !g_PcQuickOptionsActive)
+        /* Not under the screens that bind keys: the key being tried there
+         * would run whatever it is already bound to. */
+        extern int Pc_BindPanel_IsOpen(void);
+        extern int Pc_ControlsScreen_IsOpen(void);
+        if (!s_console_open && !g_PcQuickOptionsActive && !Pc_BindPanel_IsOpen() && !Pc_ControlsScreen_IsOpen())
             PcBinds_Update(ks);
     }
 
@@ -1587,104 +1861,63 @@ void DbgOverlay_Update(void)
         }
     }
 
-    /* Interactive input: A-Z and 0-9 append, Backspace deletes, Enter
-     * submits. Edge-detected against s_prev_keys. The submitted command is
-     * echoed half-life style; `quit` exits the game, anything else prints
-     * "Command not found!". Submitting or tapping `~` unpauses. */
+    /* Interactive input: characters arrive through Console_OnText, Backspace
+     * deletes, Enter submits. Edge-detected against s_prev_keys. The submitted
+     * command is echoed half-life style; `quit` exits the game, anything else
+     * prints "Command not found!". Submitting or tapping `~` unpauses.
+     *
+     * `[`, `]` and `\` are also the graphics-effect binds, but
+     * Dbg_GfxBindActive returns 0 while the console is open, so typing them
+     * cannot also fire the effect. */
+    Console_SyncTextInput();
     if (g_PcConsoleInputActive) {
-        int sc;
-        int ctrl = ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
+        /* Windows sends AltGr as Left Ctrl + Right Alt, and AltGr chords type
+         * symbols on most non-US layouts, so they are not Ctrl chords. */
+        int ctrl = (ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL]) && !ks[SDL_SCANCODE_RALT];
 
         /* Ctrl+C copies the click-drag selection to the system clipboard;
-         * Ctrl+V appends the clipboard's first line to the prompt. Chorded
-         * keys must not ALSO type — the character loop below is Ctrl-gated. */
+         * Ctrl+V appends the clipboard's first line to the prompt. */
         if (ctrl && ks[SDL_SCANCODE_C] && !s_prev_keys[SDL_SCANCODE_C])
             Console_CopySelection();
         if (ctrl && ks[SDL_SCANCODE_V] && !s_prev_keys[SDL_SCANCODE_V])
             Console_Paste();
 
-        if (!ctrl)
-        for (sc = SDL_SCANCODE_A; sc <= SDL_SCANCODE_0; sc++) { /* A..Z, 1..9, 0 are contiguous */
-            if (ks[sc] && !s_prev_keys[sc]) {
-                char c;
-                if (sc <= SDL_SCANCODE_Z)
-                    c = (char)('A' + (sc - SDL_SCANCODE_A));
-                else if (sc == SDL_SCANCODE_0)
-                    c = '0';
-                else
-                    c = (char)('1' + (sc - SDL_SCANCODE_1));
-                if (s_input_len < INPUT_BUF_CAP - 1) {
-                    s_input_buf[s_input_len++] = c;
-                    s_input_buf[s_input_len]   = '\0';
-                    s_console_dirty            = 1;
-                }
-            }
-        }
-        /* Space separates command from argument; `-` types `_` (map and FMV
-         * names use underscores, and the console has no shift handling). */
-        if (ks[SDL_SCANCODE_SPACE] && !s_prev_keys[SDL_SCANCODE_SPACE] &&
-            s_input_len > 0 && s_input_len < INPUT_BUF_CAP - 1) {
-            s_input_buf[s_input_len++] = ' ';
-            s_input_buf[s_input_len]   = '\0';
-            s_console_dirty            = 1;
-        }
-        /* Punctuation. Shift gives the upper glyph; there is no full shift
-         * handling, just this table.
-         *
-         * `;` is load-bearing: it is how `bind` separates the commands in one
-         * bind ("bind k kill;spawn groaner"), and without a key for it that
-         * syntax could not be typed at all. The quote keys are here for the
-         * same reason -- they are the other thing people reach for when a
-         * separator does not work.
-         *
-         * `[`, `]` and `\` are also the graphics-effect binds, but
-         * Dbg_GfxBindActive returns 0 while the console is open, so typing
-         * them cannot also fire the effect. */
-        {
-            int shift = ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
-            const struct { int sc; char lo, hi; } syms[] = {
-                { SDL_SCANCODE_MINUS,        '-',  '_' },
-                { SDL_SCANCODE_EQUALS,       '=',  '+' },
-                { SDL_SCANCODE_PERIOD,       '.',  '.' },
-                { SDL_SCANCODE_SEMICOLON,    ';',  ':' },
-                { SDL_SCANCODE_APOSTROPHE,   '\'', '"' },
-                { SDL_SCANCODE_COMMA,        ',',  '<' },
-                { SDL_SCANCODE_SLASH,        '/',  '?' },
-                { SDL_SCANCODE_LEFTBRACKET,  '[',  '{' },
-                { SDL_SCANCODE_RIGHTBRACKET, ']',  '}' },
-                { SDL_SCANCODE_BACKSLASH,    '\\', '|' },
-            };
-            int i;
-            for (i = 0; i < (int)(sizeof(syms) / sizeof(syms[0])); i++) {
-                if (ks[syms[i].sc] && !s_prev_keys[syms[i].sc] &&
-                    s_input_len < INPUT_BUF_CAP - 1) {
-                    s_input_buf[s_input_len++] = shift ? syms[i].hi : syms[i].lo;
-                    s_input_buf[s_input_len]   = '\0';
-                    s_console_dirty            = 1;
-                }
-            }
-        }
+        Console_KeyFallback(ks, s_prev_keys, (int)SDL_GetScancodeFromName(g_PcConfig.keyConsole[0] ? g_PcConfig.keyConsole : "`"));
+
         /* Backspace hold-repeats like a text editor: one delete on the press
          * edge, then after a short delay a steady 25/sec while held (faster
          * than Dbg_HoldRepeat's 100ms floor, which felt sluggish for text). */
         {
             static Uint32 s_bsPress = 0, s_bsLast = 0;
-            int del = 0;
+            static Uint32 s_delPress = 0, s_delLast = 0;
+            static Uint32 s_lPress = 0, s_lLast = 0, s_rPress = 0, s_rLast = 0;
 
-            if (ks[SDL_SCANCODE_BACKSPACE]) {
-                Uint32 now = SDL_GetTicks();
-                if (!s_prev_keys[SDL_SCANCODE_BACKSPACE]) {
-                    s_bsPress = now;
-                    s_bsLast  = now;
-                    del       = 1;
-                } else if (now - s_bsPress >= 350 && now - s_bsLast >= 40) {
-                    s_bsLast = now;
-                    del      = 1;
-                }
+            if (Console_KeyRepeat(ks, s_prev_keys, SDL_SCANCODE_BACKSPACE, &s_bsPress, &s_bsLast) && s_input_cur > 0) {
+                memmove(&s_input_buf[s_input_cur - 1], &s_input_buf[s_input_cur], (size_t)(s_input_len - s_input_cur + 1));
+                s_input_cur--;
+                s_input_len--;
+                s_console_dirty = 1;
             }
-            if (del && s_input_len > 0) {
-                s_input_buf[--s_input_len] = '\0';
-                s_console_dirty            = 1;
+            if (Console_KeyRepeat(ks, s_prev_keys, SDL_SCANCODE_DELETE, &s_delPress, &s_delLast) && s_input_cur < s_input_len) {
+                memmove(&s_input_buf[s_input_cur], &s_input_buf[s_input_cur + 1], (size_t)(s_input_len - s_input_cur));
+                s_input_len--;
+                s_console_dirty = 1;
+            }
+            if (Console_KeyRepeat(ks, s_prev_keys, SDL_SCANCODE_LEFT, &s_lPress, &s_lLast) && s_input_cur > 0) {
+                s_input_cur--;
+                s_console_dirty = 1;
+            }
+            if (Console_KeyRepeat(ks, s_prev_keys, SDL_SCANCODE_RIGHT, &s_rPress, &s_rLast) && s_input_cur < s_input_len) {
+                s_input_cur++;
+                s_console_dirty = 1;
+            }
+            if (ks[SDL_SCANCODE_HOME] && !s_prev_keys[SDL_SCANCODE_HOME]) {
+                s_input_cur = 0;
+                s_console_dirty = 1;
+            }
+            if (ks[SDL_SCANCODE_END] && !s_prev_keys[SDL_SCANCODE_END]) {
+                s_input_cur = s_input_len;
+                s_console_dirty = 1;
             }
         }
         /* Up / Down: recall recently entered commands (most-recent first). */
@@ -1703,6 +1936,7 @@ void DbgOverlay_Update(void)
                 strncpy(s_input_buf, s_hist_edit, INPUT_BUF_CAP - 1);
                 s_input_buf[INPUT_BUF_CAP - 1] = '\0';
                 s_input_len = (int)strlen(s_input_buf);
+                s_input_cur = s_input_len;
             }
             s_console_dirty = 1;
         }
@@ -1730,6 +1964,7 @@ void DbgOverlay_Update(void)
                  * at the top of the function). Lets the user run several
                  * commands without reopening. */
                 s_input_len    = 0;
+                s_input_cur    = 0;
                 s_input_buf[0] = '\0';
                 s_scroll       = 0;
                 g_PcConsoleInputActive  = 0;          /* unfreeze for the window */
@@ -1834,6 +2069,14 @@ void DbgOverlay_Update(void)
             extern void Pc_QuickOptions_Toggle(void);
             Pc_QuickOptions_Toggle();
         }
+        /* Once the player has control for the first time after the presets
+         * arrived (set only where there is no launcher to ask it). */
+        if (g_PcSimpleOfferPending && !g_PcConsoleInputActive &&
+            g_GameWork.gameState == GameState_InGame && g_SysWork.sysState == SysState_Gameplay &&
+            !(g_SysWork.sysFlags & SysFlag_DemoActive)) {
+            extern void Pc_QuickOptions_OfferSimple(void);
+            Pc_QuickOptions_OfferSimple();
+        }
         s_prevQuick = curQuick;
     }
 
@@ -1891,7 +2134,7 @@ void DbgOverlay_Update(void)
         s_prev_f4 = cur_f4;
     }
 
-    /* Exit Game bind (default Escape) is NOT a debug control — always handled,
+    /* Exit Game bind (unbound by default) is NOT a debug control — always handled,
      * in every state. At the title / main menu it quits the game; otherwise
      * (gameplay or cutscene) it warm-reboots to the title (consumed by
      * MainLoop_ShouldWarmReset, which ignores it on the menu / during boot).
@@ -1903,10 +2146,26 @@ void DbgOverlay_Update(void)
         /* The quick options overlay closes on Escape, the default exit bind:
          * without this gate closing it also warm-reset the game to the title. */
         extern int g_PcQuickOptionsActive;
-        /* The controls panel uses Escape to back out and to cancel a rebind. */
+        /* The controls panel and screen use Escape to back out and to cancel a
+         * rebind; the Achievements screen uses it to back out, and stays open
+         * through its fade out, so no Escape during it quits from the main menu. */
         extern int Pc_BindPanel_IsOpen(void);
+        extern int Pc_ControlsScreen_IsOpen(void);
+        extern int Pc_AchScreen_IsOpen(void);
+        extern int Pc_TitleAchievementsActive(void);
+        /* Character Select backs out on Escape too (its pages, then the screen
+         * itself). Opened through Options, that same press also reached this
+         * and warm-reset the game under it: out of the pause menu, that threw
+         * the player's game away. The screen closes on the press, so the pass
+         * after it was last seen open is covered as well. */
+        extern int Pc_CharaSelect_IsOpen(void);
+        static int s_charaSelWas = 0;
+        const int  charaSelNow   = Pc_CharaSelect_IsOpen();
+        const int  charaSelEsc   = charaSelNow || s_charaSelWas;
+        s_charaSelWas = charaSelNow;
         if (cur_exit && !s_prev_exit && !g_PcConsoleInputActive && !g_PcQuickOptionsActive &&
-            !Pc_BindPanel_IsOpen()) {
+            !Pc_BindPanel_IsOpen() && !Pc_ControlsScreen_IsOpen() && !Pc_AchScreen_IsOpen() &&
+            !Pc_TitleAchievementsActive() && !charaSelEsc) {
             /* The brightness screen owns the whole display (its calibration bar is
              * drawn outside the normal menu path), so warm-resetting out of it left
              * the bar on screen over the title. Back out to the options list the
@@ -1954,10 +2213,10 @@ void DbgOverlay_Update(void)
         int    curBS, anyEn, changed, n;
 
         /* In FPS mode, [ / ] tune the separate FPS flashlight set (dimmer/tighter). */
-        en[0] = (g_PsyX_UsePerPixelFlashlight != 0); vp[0] = g_PcFpsCam ? &g_PsyX_FlashlightIntensityFps : &g_PsyX_FlashlightIntensity; vmax[0] = 3.0f; vkey[0] = g_PcFpsCam ? "flashlight_intensity_fps" : "flashlight_intensity"; vlbl[0] = g_PcFpsCam ? "flashlight (fps)" : "flashlight";
+        en[0] = (g_PsyX_UsePerPixelFlashlight != 0); vp[0] = g_PcFpsCam ? &g_PsyX_FlashlightIntensityFps : &g_PsyX_FlashlightIntensity; vmax[0] = 6.0f; vkey[0] = g_PcFpsCam ? "flashlight_intensity_fps" : "flashlight_intensity"; vlbl[0] = g_PcFpsCam ? "flashlight (fps)" : "flashlight";
         en[1] = (g_cfg_postProcess != 0);            vp[1] = &g_cfg_postProcessIntensity; vmax[1] = 1.0f; vkey[1] = "post_process_intensity"; vlbl[1] = "post-process";
         en[2] = (g_cfg_tonemap != 0);                vp[2] = &g_cfg_tonemapIntensity;     vmax[2] = 1.0f; vkey[2] = "tonemap_intensity";      vlbl[2] = "tonemap";
-        en[3] = (g_PsyX_UsePerPixelFlashlight != 0); vp[3] = g_PcFpsCam ? &g_PsyX_FlashlightSizeFps : &g_PsyX_FlashlightSize; vmax[3] = 3.0f; vkey[3] = g_PcFpsCam ? "flashlight_size_fps" : "flashlight_size"; vlbl[3] = g_PcFpsCam ? "flashlight size (fps)" : "flashlight size";
+        en[3] = (g_PsyX_UsePerPixelFlashlight != 0); vp[3] = g_PcFpsCam ? &g_PsyX_FlashlightSizeFps : &g_PsyX_FlashlightSize; vmax[3] = 5.0f; vkey[3] = g_PcFpsCam ? "flashlight_size_fps" : "flashlight_size"; vlbl[3] = g_PcFpsCam ? "flashlight size (fps)" : "flashlight size";
 
         /* Keys are user-bindable (launcher: Keyboard Controls). Defaults [ / ] /
          * \ ; resolved from config each frame so a rebind takes effect live. A
@@ -2034,11 +2293,19 @@ void DbgOverlay_Render(void)
      * textures, with its own state save/restore), so it lives here rather than
      * inside the shared panel state block below — and above the early-out, or
      * it would never run during normal gameplay. */
+    /* Run-time English on native menus over a disc font with no Latin cells
+     * (pc_ttf_text.c); before the toast so a popup stays on top of it. */
+    { extern void Pc_TtfText_Draw(void); Pc_TtfText_Draw(); }
+
     { extern void Pc_RaToast_Draw(void); Pc_RaToast_Draw(); }
 
-    /* Main-menu achievement browser — same self-contained-GL arrangement as the
-     * toast above, and drawn after it so an unlock popup stays on top. */
-    { extern void Pc_RaBrowser_Draw(void); Pc_RaBrowser_Draw(); }
+    /* Free camera controls panel, same self-contained-GL arrangement. */
+    { extern void Pc_FreeCamHud_Draw(void); Pc_FreeCamHud_Draw(); }
+    { extern void Pc_LocMarkHud_Draw(void); Pc_LocMarkHud_Draw(); }
+
+    /* FPS counter (Debug Actions > FPS Display), same GL objects as the panel;
+     * drawn before the quick menu so the menu stays on top. */
+    { extern void Pc_FpsHud_Draw(void); Pc_FpsHud_Draw(); }
 
     /* In-game randomizer settings panel — same self-contained-GL arrangement,
      * opened by tapping the Map button during a run. */
@@ -2058,7 +2325,16 @@ void DbgOverlay_Render(void)
      * under the Yes/No box. Inert (no GL calls) when SR is off. */
     { extern void SrUi_Draw(void); SrUi_Draw(); }
 
+    { extern void Pc_QolMods_Draw(void); Pc_QolMods_Draw(); }
     { extern void Pc_ConfirmDialog_Draw(void); Pc_ConfirmDialog_Draw(); }
+
+    /* Character Select's turning model, composited into the native screen's
+     * preview frame. */
+    { extern void Pc_CharaPreview_Draw(void); Pc_CharaPreview_Draw(); }
+
+    /* Mouse pointer above every panel. Before the early-out below, which skips
+     * the rest of this function on nearly every frame. */
+    { extern void Pc_MouseCursor_GlDraw(void); Pc_MouseCursor_GlDraw(); }
 
     /* Console is hidden once fully slid off-screen (toggled by `~`); the ring
      * buffer keeps filling while hidden. The collision panel draws whenever it's

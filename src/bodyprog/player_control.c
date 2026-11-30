@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <signal.h>
 #include <setjmp.h>
+#include <math.h>
 #include "sh_log.h"
 
 static jmp_buf s_PlayerCrashJmp;
@@ -35,6 +36,20 @@ extern void vwGetViewAngle(SVECTOR* ang);
 #include <SDL_scancode.h>
 #include <SDL_mouse.h>
 #include <SDL_timer.h>
+
+/* Whether a movement control of the alternate cameras is held: Move, Turn or
+ * Sidestep as bound, or the left stick. */
+int Pc_AltCamMoveInput(void)
+{
+    const s_ControllerConfig* cfg = &g_GameWorkPtr->config.controllerConfig;
+
+    return (g_Controller0->heldBtnFlags &
+            (ControllerFlag_LStickUp   | ControllerFlag_LStickDown  |
+             ControllerFlag_LStickLeft | ControllerFlag_LStickRight |
+             ControllerFlag_DpadUp     | ControllerFlag_DpadDown    |
+             ControllerFlag_DpadLeft   | ControllerFlag_DpadRight   |
+             cfg->stepLeft | cfg->stepRight)) != 0;
+}
 
 /* OTS/TPS free-aim: the user-verified gun-forward "ready" pose, an absolute
  * keyframe in Harry's shared pool that holds correctly for EVERY ranged weapon.
@@ -81,6 +96,7 @@ static void Player_CrashHandler(int sig) {
 #include "pc_config.h"
 #include "pc_grab_guard.h"
 #include "silentresident/sr.h"
+#include "pc_inventory_guard.h"
 #include "main/fileinfo.h" /* g_GameRegion — EUR overlay pointer rebase */
 
 /* Called above their definitions. Without a prototype in scope Clang
@@ -271,13 +287,40 @@ s32 g_Player_WallRayHitDist, g_Player_WallRayAngleDelta, g_Player_WallRayGroundH
  * |leftY| for a straight push, so keyboard/d-pad synthesis (full-scale axes)
  * is untouched. Direction thresholds stay on the raw axes -- only magnitudes
  * are substituted. */
+/* 1 while the PC movement shim (2D control, TPS/OTS/FPS) drives Harry. Its
+ * stick zones differ from the PSX machine's: the PSX walks from half tilt and
+ * runs only on the button, but the shim also sprints from the stick, so its
+ * slow-to-normal walk ramp has to finish well before the sprint radius or a
+ * normal walk is unreachable (light push = slow walk, more = sprint). */
+static int s_pcShimMoving;
+
+#define PC_STICK_SHIM_DEADZONE 24
+/* Many pads stop short of the rim (worn Xbox sticks read ~85% straight
+ * ahead), so a sprint radius near 127 left a full push walking. */
+#define PC_STICK_WALK_RADIUS   72
+#define PC_STICK_SPRINT_RADIUS 96
+
 static s32 Pc_StickMoveDeflection(void)
 {
     s32 sx  = g_Controller0->sticks_20.sticks_0.leftX;
     s32 sy  = g_Controller0->sticks_20.sticks_0.leftY;
     s32 mag = SquareRoot0((sx * sx) + (sy * sy));
 
+    if (s_pcShimMoving)
+    {
+        /* Below the deadzone the move came from keys or the d-pad. */
+        if (mag < PC_STICK_SHIM_DEADZONE || mag >= PC_STICK_WALK_RADIUS)
+            return 127;
+        return 64 + ((mag - PC_STICK_SHIM_DEADZONE) * 63) / (PC_STICK_WALK_RADIUS - PC_STICK_SHIM_DEADZONE);
+    }
     return (mag > 127) ? 127 : mag;
+}
+
+/* Same slow-walk floor as the PSX walk (func_80070B84: about half speed at
+ * the lightest walking push). */
+static q19_12 Pc_ShimWalkSpeed(q19_12 fullSpeed)
+{
+    return (fullSpeed / 2) + ((fullSpeed / 2) * (Pc_StickMoveDeflection() - 64)) / 63;
 }
 #endif
 
@@ -359,7 +402,12 @@ q19_12 Player_VariableAnimDurationGet(s_Model* model) // 0x800706E4
             switch (model->anim.status)
             {
                 case ANIM_STATUS(HarryAnim_WalkForward, true):
+#ifdef SH_PC_PORT
+                    /* The shim walks forward for a push in any direction. */
+                    if (s_pcShimMoving || g_Controller0->sticks_20.sticks_0.leftY < -63)
+#else
                     if (g_Controller0->sticks_20.sticks_0.leftY < -63)
+#endif
                     {
 #ifdef SH_PC_PORT
                         duration = (ABS(64 - Pc_StickMoveDeflection()) * Q12(0.65f) / 64) * 16 + Q12(12.0f);
@@ -405,7 +453,11 @@ q19_12 Player_VariableAnimDurationGet(s_Model* model) // 0x800706E4
                     break;
 
                 case ANIM_STATUS(HarryAnim_WalkBackward, true):
+#ifdef SH_PC_PORT
+                    if (s_pcShimMoving || g_Controller0->sticks_20.sticks_0.leftY >= 64)
+#else
                     if (g_Controller0->sticks_20.sticks_0.leftY >= 64)
+#endif
                     {
 #ifdef SH_PC_PORT
                         duration = ((ABS(Pc_StickMoveDeflection() - 64) * Q12(0.4f) / 64) * Q12(1.0f) / 200) + Q12(15.36f);
@@ -843,6 +895,34 @@ bool func_80071620(u32 animStatus, s_SubCharacter* player, s32 keyframeIdx, e_Sf
     }
 }
 
+#ifdef SH_PC_PORT
+/* The held-light arm pose (lighter, match), applied with the weight the match
+ * eases it in and out with. Each turn is relative to the animated arm, so a
+ * part of it is that much of the way to the held pose. */
+extern s32 Pc_Match_ArmWeight(void);
+
+static s32 Pc_MatchArmWeight(void)
+{
+    return Pc_Match_ArmWeight();
+}
+
+static void Pc_MatchArmPose(void)
+{
+    const s32 w = Pc_Match_ArmWeight();
+
+#define PC_ARM(a) ((q3_12)(((s32)(a) * w) >> 12))
+    func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightUpperArm], PC_ARM(Q12_ANGLE(0.0f)),   PC_ARM(Q12_ANGLE(63.3f)), PC_ARM(Q12_ANGLE(-8.8f)));
+    func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightForearm],  PC_ARM(Q12_ANGLE(-14.1f)), PC_ARM(Q12_ANGLE(22.5f)), PC_ARM(Q12_ANGLE(-30.8f)));
+    func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightHand],     PC_ARM(Q12_ANGLE(13.2f)),  PC_ARM(Q12_ANGLE(0.0f)),  PC_ARM(Q12_ANGLE(0.0f)));
+#undef PC_ARM
+}
+#endif
+
+#ifdef SH_PC_PORT
+/* Free-aim camera-ray pitch (90 = level), written by Player_CombatUpdate. */
+static q3_12 g_PcFreeAimPitch = Q12_ANGLE(90.0f);
+#endif
+
 void Player_Update(s_SubCharacter* player, s_AnmHeader* anmHdr, GsCOORDINATE2* coords) // 0x800717D0
 {
     s_PlayerExtra* extra;
@@ -957,11 +1037,9 @@ void Player_Update(s_SubCharacter* player, s_AnmHeader* anmHdr, GsCOORDINATE2* c
          * it the arm follows the base anim and the lighter detaches. Gate matches the
          * original (state < Unk58 so it runs during gameplay but not the lighting
          * cutscene at state 84). */
-        if (g_DebugThirdPersonCam && g_SysWork.enablePlayerMatchAnim && g_SysWork.playerWork.extra.state < PlayerState_Unk58)
+        if (g_DebugThirdPersonCam && Pc_MatchArmWeight() > 0 && g_SysWork.playerWork.extra.state < PlayerState_Unk58)
         {
-            func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightUpperArm], Q12_ANGLE(0.0f),   Q12_ANGLE(63.3f), Q12_ANGLE(-8.8f));
-            func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightForearm],  Q12_ANGLE(-14.1f), Q12_ANGLE(22.5f), Q12_ANGLE(-30.8f));
-            func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightHand],     Q12_ANGLE(13.2f),  Q12_ANGLE(0.0f),  Q12_ANGLE(0.0f));
+            Pc_MatchArmPose();
 
             /* func_80044F14 only updates the LOCAL coord; the world matrix
              * (workm) the match-flame reads (Vw_CoordHierarchyMatrixCompute,
@@ -1000,9 +1078,15 @@ void Player_Update(s_SubCharacter* player, s_AnmHeader* anmHdr, GsCOORDINATE2* c
                 Anim_BoneUpdate(anmHdr, coords, _holdKf, _holdKf, Q12(0.0f));
             }
 
-            s32 _aimPitch = playerProps.field_122 - Q12_ANGLE(90.0f);
+            /* g_PcFreeAimPitch, not field_122: with nothing locked on, the aim
+             * states reset field_122 to level every frame before this runs, and
+             * the camera-ray pitch only lands in it later in the frame, so the
+             * lean read level and Harry never tilted. */
+            s32 _aimPitch = g_PcFreeAimPitch - Q12_ANGLE(90.0f);
             _aimPitch = CLAMP(_aimPitch, -Q12_ANGLE(56.25f), Q12_ANGLE(56.25f)); /* = FLEX_ROT_X_RANGE */
-            func_80044F14(&coords[HarryBone_Torso], Q12_ANGLE(0.0f), _aimPitch >> 1, Q12_ANGLE(0.0f));
+            /* Three quarters of the aim pitch: half read as Harry barely moving
+             * while the camera looked well up or down. */
+            func_80044F14(&coords[HarryBone_Torso], Q12_ANGLE(0.0f), (_aimPitch * 3) >> 2, Q12_ANGLE(0.0f));
             coords[HarryBone_Torso].flg = 0;
         }
 
@@ -1213,6 +1297,253 @@ static inline void func_80071968_Switch1(void)
 /* Time spent in the walk<->run transition blend, for the deadlock bound at the
  * bottom of Player_AnimUpdate. */
 static q19_12 s_walkRunBlendTime = 0;
+
+/* Alternate-camera diagonal legs. The TPS shim moves Harry 45 degrees off his
+ * facing while the forward or backward clip plays, so his feet stepped straight
+ * ahead of the direction he actually travelled. Running overlays the run-strafe
+ * clip on the leg bones, phase-locked to the playing cycle; walking turns the
+ * legs instead (see turn below). Pose only: position, speed, footsteps and the
+ * anim state machine never see it, and it works on the bone coords, so
+ * replacement characters inherit it. */
+typedef struct
+{
+    u8  baseStatus;
+    u8  leftAnim;
+    u8  rightAnim;
+    s16 leftPhase;
+    s16 rightPhase;
+    s16 turn;
+} s_PcDiagLegClip;
+
+/* Running: the run-strafes are a forward run with the legs turned, so half of
+ * one blended with the forward run turns the stride; the phase offsets (fraction
+ * of a cycle, from HB_BASE.ANM foot positions) keep each foot in step.
+ *
+ * Walking has no turned clip. The sidesteps are a sideways shuffle, so blending
+ * them only slid the feet while knees and hips kept facing ahead, which read as
+ * no change at all. Walking instead yaws the hips, which carry the whole leg
+ * chain but not the torso, by `turn` toward the travel direction (positive =
+ * toward Harry's right). Backing up mirrors it: backing to the left points the
+ * hips to the right of straight back. */
+static const s_PcDiagLegClip PC_DIAG_LEG_CLIPS[] = {
+    { ANIM_STATUS(HarryAnim_WalkForward,  true), 0,                 0,                  Q12(0.0f),  Q12(0.0f),   Q12_ANGLE(45.0f) },
+    { ANIM_STATUS(HarryAnim_WalkBackward, true), 0,                 0,                  Q12(0.0f),  Q12(0.0f),  -Q12_ANGLE(45.0f) },
+    { ANIM_STATUS(HarryAnim_RunForward,   true), HarryAnim_RunLeft, HarryAnim_RunRight, Q12(0.0f), -Q12(0.06f),  Q12_ANGLE(0.0f) },
+};
+
+static q19_12        s_DiagLegWeight;
+static q19_12        s_DiagLegFade;
+static s32           s_DiagLegSide;
+static GsCOORDINATE2 s_DiagLegStrafe[HarryBone_Count];
+static MATRIX        s_DiagLegLast[HarryBone_Count];
+
+/* Only channels the clip keys are mixed. Bones without keyed translation (thighs,
+ * shins, feet) keep the offset Anim_BoneInit wrote once and the anim never
+ * rewrites it, so pulling it toward the scratch pose compounded frame over frame
+ * and folded the legs into the hips. */
+static void Pc_DiagLegMix(MATRIX* dst, const MATRIX* src, q19_12 w, const s_AnmBindPose* bind)
+{
+    float fw = w / 4096.0f;
+    float m[3][3];
+    float len[3];
+    float d;
+    s32   i;
+    s32   j;
+    s32   k;
+
+    for (i = 0; i < 3; i++)
+    {
+        float la = 0.0f;
+        float lb = 0.0f;
+
+        for (j = 0; j < 3; j++)
+        {
+            la     += (float)dst->m[i][j] * dst->m[i][j];
+            lb     += (float)src->m[i][j] * src->m[i][j];
+            m[i][j] = dst->m[i][j] + (src->m[i][j] - dst->m[i][j]) * fw;
+        }
+        len[i] = sqrtf(la) + (sqrtf(lb) - sqrtf(la)) * fw;
+        if (bind->translationDataIdx >= 0)
+        {
+            dst->t[i] += ((src->t[i] - dst->t[i]) * w) >> Q12_SHIFT;
+        }
+    }
+
+    if (bind->rotationDataIdx < 0)
+    {
+        return;
+    }
+
+    /* A component lerp between clips whose hips sit up to ~60 degrees apart
+     * shrinks the rows toward the chord and visibly thins the legs. Restore an
+     * orthogonal basis at the source clips' own row length (retail keyframes
+     * top out at 4064, not 4096). */
+    for (i = 0; i < 3; i++)
+    {
+        for (k = 0; k < i; k++)
+        {
+            d = m[i][0] * m[k][0] + m[i][1] * m[k][1] + m[i][2] * m[k][2];
+            for (j = 0; j < 3; j++)
+            {
+                m[i][j] -= d * m[k][j];
+            }
+        }
+        d = sqrtf(m[i][0] * m[i][0] + m[i][1] * m[i][1] + m[i][2] * m[i][2]);
+        if (d < 1e-3f)
+        {
+            return;
+        }
+        for (j = 0; j < 3; j++)
+        {
+            m[i][j] /= d;
+        }
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        for (j = 0; j < 3; j++)
+        {
+            dst->m[i][j] = (s16)lrintf(m[i][j] * len[i]);
+        }
+    }
+}
+
+static void Pc_DiagonalLegsApply(s_SubCharacter* player, s_AnmHeader* anmHdr, GsCOORDINATE2* coords)
+{
+    const s_PcDiagLegClip* clip = NULL;
+    q19_12                 target;
+    q19_12                 step;
+    s32                    mZ;
+    s32                    mX;
+    s32                    i;
+
+    if (coords != g_SysWork.playerBoneCoords || anmHdr == NULL || anmHdr->boneCount != HarryBone_Count ||
+        anmHdr->keyframeCount <= HARRY_BASE_ANIM_INFOS[ANIM_STATUS(HarryAnim_RunRight, true)].endKeyframeIdx)
+    {
+        s_DiagLegWeight = Q12(0.0f);
+        s_DiagLegFade   = Q12(0.0f);
+        return;
+    }
+
+    for (i = 0; i < ARRAY_SIZE(PC_DIAG_LEG_CLIPS); i++)
+    {
+        if (player->model.anim.status == PC_DIAG_LEG_CLIPS[i].baseStatus)
+        {
+            clip = &PC_DIAG_LEG_CLIPS[i];
+            break;
+        }
+    }
+
+    step = Q12_MULT(g_DeltaTime, Q12(4.0f));
+    if (clip != NULL)
+    {
+        /* 2D control zeroes the stepping holds, and only the TPS shim's diagonal
+         * branch sets a non-zero heading, so this is exactly "moving diagonally
+         * under an alternate camera". */
+        mZ     = ((g_Player_IsMovingForward & 1) ? 1 : 0) - (g_Player_IsMovingBackward ? 1 : 0);
+        mX     = (g_Player_IsSteppingRightHold ? 1 : 0) - (g_Player_IsSteppingLeftHold ? 1 : 0);
+        target = (g_DebugThirdPersonCam && mZ != 0 && mX != 0 && g_Player_HeadingAngle != Q12_ANGLE(0.0f))
+                     ? (clip->turn != 0 ? Q12(1.0f) : Q12(0.5f))
+                     : Q12(0.0f);
+        if (clip->turn != 0)
+        {
+            // Twice the range, same ~0.125s ease.
+            step *= 2;
+        }
+
+        // Swapping sides drains to the base clip first instead of snapping to the other strafe.
+        if (target != Q12(0.0f) && mX != s_DiagLegSide)
+        {
+            if (s_DiagLegWeight == Q12(0.0f))
+            {
+                s_DiagLegSide = mX;
+            }
+            else
+            {
+                target = Q12(0.0f);
+            }
+        }
+
+        if (s_DiagLegWeight < target)
+        {
+            s_DiagLegWeight = MIN(s_DiagLegWeight + step, target);
+        }
+        else
+        {
+            s_DiagLegWeight = MAX(s_DiagLegWeight - step, target);
+        }
+    }
+    else if (s_DiagLegWeight > Q12(0.0f))
+    {
+        /* The next clip's own blend-in starts from the base clip's keyframe, not
+         * from the bones, so ease off the last blended pose instead of dropping it. */
+        s_DiagLegWeight = Q12(0.0f);
+        s_DiagLegFade   = Q12(1.0f);
+    }
+
+    if (s_DiagLegWeight > Q12(0.0f) && clip->turn != 0)
+    {
+        // Yaw in the hips' parent (root) space: rows 0 and 2 rotate about Y.
+        MATRIX* m     = &coords[HarryBone_Hips].coord;
+        q19_12  angle = Q12_MULT(clip->turn * s_DiagLegSide, s_DiagLegWeight);
+        q19_12  c     = Math_Cos(angle);
+        q19_12  s     = Math_Sin(angle);
+        s32     j;
+
+        for (j = 0; j < 3; j++)
+        {
+            s32 r0 = m->m[0][j];
+            s32 r2 = m->m[2][j];
+
+            m->m[0][j] = (s16)((c * r0 + s * r2) >> Q12_SHIFT);
+            m->m[2][j] = (s16)((c * r2 - s * r0) >> Q12_SHIFT);
+        }
+        coords[HarryBone_Hips].flg = false;
+    }
+    else if (s_DiagLegWeight > Q12(0.0f))
+    {
+        s_AnimInfo* base = &HARRY_BASE_ANIM_INFOS[clip->baseStatus];
+        s_AnimInfo* side = &HARRY_BASE_ANIM_INFOS[ANIM_STATUS((s_DiagLegSide > 0) ? clip->rightAnim : clip->leftAnim, true)];
+        s32         baseLen = base->endKeyframeIdx + 1 - base->startKeyframeIdx;
+        s32         sideLen = side->endKeyframeIdx + 1 - side->startKeyframeIdx;
+        q19_12      phase;
+        s32         kf0;
+        s32         kf1;
+
+        phase  = (player->model.anim.time - Q12(base->startKeyframeIdx)) / baseLen;
+        phase += (s_DiagLegSide > 0) ? clip->rightPhase : clip->leftPhase;
+        phase  = Q12_FRACT(phase) * sideLen;
+
+        kf0 = side->startKeyframeIdx + FP_FROM(phase, Q12_SHIFT);
+        kf1 = kf0 + 1;
+        if (kf1 > side->endKeyframeIdx)
+        {
+            kf1 = side->startKeyframeIdx;
+        }
+
+        Anim_BoneUpdate(anmHdr, s_DiagLegStrafe, kf0, kf1, Q12_FRACT(phase));
+        for (i = HarryBone_Hips; i < HarryBone_Count; i++)
+        {
+            Pc_DiagLegMix(&coords[i].coord, &s_DiagLegStrafe[i].coord, s_DiagLegWeight, &anmHdr->bindPoses[i]);
+        }
+    }
+
+    if (s_DiagLegFade > Q12(0.0f))
+    {
+        for (i = HarryBone_Hips; i < HarryBone_Count; i++)
+        {
+            Pc_DiagLegMix(&coords[i].coord, &s_DiagLegLast[i], s_DiagLegFade, &anmHdr->bindPoses[i]);
+        }
+        s_DiagLegFade = MAX(s_DiagLegFade - (step * 2), Q12(0.0f));
+    }
+    else if (s_DiagLegWeight > Q12(0.0f))
+    {
+        for (i = HarryBone_Hips; i < HarryBone_Count; i++)
+        {
+            s_DiagLegLast[i] = coords[i].coord;
+        }
+    }
+}
 #endif
 
 void Player_AnimUpdate(s_SubCharacter* player, s_PlayerExtra* extra, s_AnmHeader* anmHdr, GsCOORDINATE2* coords) // 0x80071968
@@ -1418,6 +1749,9 @@ void Player_AnimUpdate(s_SubCharacter* player, s_PlayerExtra* extra, s_AnmHeader
 
         animInfo = &HARRY_BASE_ANIM_INFOS[player->model.anim.status];
         animInfo->playbackFunc(&player->model, anmHdr, coords, animInfo);
+#ifdef SH_PC_PORT
+        Pc_DiagonalLegsApply(player, anmHdr, coords);
+#endif
 
         // Re-enable upper body bones, disable lower body bones.
         g_SysWork.playerWork.extra.disabledAnimBones = HARRY_LOWER_BODY_BONE_MASK;
@@ -1433,6 +1767,9 @@ void Player_AnimUpdate(s_SubCharacter* player, s_PlayerExtra* extra, s_AnmHeader
 
     animInfo = &HARRY_BASE_ANIM_INFOS[ANIM_STATUS(HarryAnim_Still, false)];
     animInfo->playbackFunc(&player->model, anmHdr, coords, animInfo);
+#ifdef SH_PC_PORT
+    Pc_DiagonalLegsApply(player, anmHdr, coords);
+#endif
 
     // Re-enable upper body bones, disable lower body bones.
     g_SysWork.playerWork.extra.disabledAnimBones = HARRY_LOWER_BODY_BONE_MASK;
@@ -1526,6 +1863,47 @@ static bool Pc_ReactionStateStuck(s32 state, s32 bodyKf, s32 upperKf)
     s_stillTime = 0;
     s_stateTime = 0;
     return true;
+}
+#endif
+
+
+#ifdef SH_PC_PORT
+/* World yaw of the ground direction that runs straight UP THE SCREEN where the
+ * player stands, from the matrix the frame was drawn with.
+ *
+ * The camera's own look yaw is that direction only at the middle of the
+ * picture. Off centre, and the fixed cameras keep Harry off centre in every
+ * tight room, a walk along the look yaw drifts across the screen toward the
+ * vanishing point, so "up" on the stick was visibly not up. The bearing from
+ * the camera to Harry is right for a level camera and wrong for a steep one.
+ * This is the exact answer for both: the ground direction along which his
+ * screen X does not change, pointing the way his screen Y falls. */
+static int Pc_2dScreenUpYaw(const VECTOR3* pos, q3_12* yawOut)
+{
+    extern MATRIX GsWSMATRIX;
+    const MATRIX* m = &GsWSMATRIX;
+    float p[3] = { (float)pos->vx / 16.0f, (float)pos->vy / 16.0f, (float)pos->vz / 16.0f };
+    float v[3], a, b, len;
+    int   i;
+
+    for (i = 0; i < 3; i++)
+        v[i] = ((float)m->m[i][0] * p[0] + (float)m->m[i][1] * p[1] + (float)m->m[i][2] * p[2]) / 4096.0f + (float)m->t[i];
+    /* Behind the camera or on top of it: no screen position to speak of. */
+    if (v[2] < 64.0f)
+        return 0;
+    a = -((float)m->m[0][2] * v[2] - v[0] * (float)m->m[2][2]);
+    b =   (float)m->m[0][0] * v[2] - v[0] * (float)m->m[2][0];
+    if (((float)m->m[1][0] * v[2] - v[1] * (float)m->m[2][0]) * a +
+        ((float)m->m[1][2] * v[2] - v[1] * (float)m->m[2][2]) * b > 0.0f)
+    {
+        a = -a;
+        b = -b;
+    }
+    len = sqrtf(a * a + b * b);
+    if (len < 1.0f)
+        return 0;
+    *yawOut = Q12_ANGLE_NORM_U(ratan2((s32)(a / len * 4096.0f), (s32)(b / len * 4096.0f)) + Q12_ANGLE(360.0f));
+    return 1;
 }
 #endif
 
@@ -1660,8 +2038,9 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
              * Harry is standing still. Player_Controller doesn't fold R2
              * into HasActionInput (only Cross/run do that on PSX). */
             {
+                extern int g_PcRearLookActive;
                 u16 aimBtn  = g_GameWorkPtr->config.controllerConfig.aim;
-                bool aimHeld   = (g_Controller0->heldBtnFlags & aimBtn) != 0;
+                bool aimHeld   = (g_Controller0->heldBtnFlags & aimBtn) != 0 && !g_PcRearLookActive;
                 bool hasWeapon = (g_SysWork.playerCombat.weaponAttack != (s8)NO_VALUE);
                 if (!aimHeld || !hasWeapon)
                 {
@@ -1708,6 +2087,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                 (g_PcConfig.movementOriginal && !g_DebugThirdPersonCam &&
                  !(g_PcConfig.control2d && !g_PcFpsCam && !g_SysWork.playerCombat.isAiming)))
             {
+                s_pcShimMoving = 0;
                 /* 2D screen-relative control (classic camera, not aiming) takes the
                  * shim path below so it can drive Harry from the camera basis. While
                  * aiming, or with 2D off, the native lower-body machine runs (vanilla
@@ -1764,6 +2144,8 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                  * Was previously hardcoded Q12_ANGLE(2.0f) which made 30fps
                  * feel half as responsive as 60fps. */
                 q3_12 turnSpeed = TIMESTEP_SCALE_30_FPS(g_DeltaTime, Q12_ANGLE(4.0f));
+
+                s_pcShimMoving = 1;
 
                 /* 2D screen-relative control: input maps to camera-relative
                  * directions and Harry turns to face the move direction. Active
@@ -1848,6 +2230,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                     static s8      s_2dPrevMapIdx  = -1;
                     static s8      s_2dPrevRoomIdx = -1;
                     q3_12 camYaw  = g_TpsCamYaw;
+                    q3_12 lookYaw = g_TpsCamYaw;
                     int   camSnap = 0; /* the fixed cam changed SHOT this frame (teleport OR yaw jump) */
 
                     /* This path stops running while aiming, in scripted scenes
@@ -1878,6 +2261,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                         vwGetViewAngle(&camAng);
                         vwGetViewPosition(&camPos);
                         camYaw = Q12_ANGLE_NORM_U(camAng.vy + Q12_ANGLE(360.0f));
+                        lookYaw = camYaw;
 
                         /* Shot change, detected from the CAMERA alone: (a) its position
                          * teleporting — the classic hard cut; (b) its own look yaw jumping
@@ -1889,15 +2273,19 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                         if (s_2dHavePrevCam) {
                             s32   cdx   = camPos.vx - s_2dPrevCamPos.vx;
                             s32   cdz   = camPos.vz - s_2dPrevCamPos.vz;
-                            q3_12 swing = Math_AngleNormalizeSigned(camYaw - s_2dPrevCamYaw);
+                            q3_12 swing = Math_AngleNormalizeSigned(lookYaw - s_2dPrevCamYaw);
                             if ((s64)cdx * cdx + (s64)cdz * cdz > (s64)Q12(3.0f) * Q12(3.0f) ||
                                 ABS(swing) > TIMESTEP_SCALE_30_FPS(g_DeltaTime, Q12_ANGLE(25.0f))) {
                                 camSnap = 1;
                             }
                         }
                         s_2dPrevCamPos  = camPos;
-                        s_2dPrevCamYaw  = camYaw;
+                        s_2dPrevCamYaw  = lookYaw;
                         s_2dHavePrevCam = 1;
+                        /* The stick maps through where he is on screen; the shot-change
+                         * test above stays on the look yaw, which his own running cannot
+                         * move. */
+                        Pc_2dScreenUpYaw(&player->position, &camYaw);
                     } else {
                         /* Orbit cam: the player drives it, it never changes shot. Drop the
                          * fixed-cam history so toggling back to classic doesn't read the
@@ -1947,10 +2335,25 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                             SH_DBG("[2DSNAP] locked heading %d (stick %d, live cam %d)",
                                    (int)s_2dLockHeading, (int)stickYaw, (int)camYaw);
                         }
+                        /* Fixed cameras: a direction, once pushed, is a line in the WORLD
+                         * until the stick is let go or pushed somewhere else. These cameras
+                         * turn to follow Harry, so a direction read off the live picture
+                         * every frame bends as he moves: he could not walk a straight line,
+                         * and holding left or right ran him round the camera. The picture
+                         * is consulted when the player gives a direction, not while he
+                         * holds one. The orbit cameras are the player's own and stay live. */
+                        else if (g_PcConfig.control2dHold && !g_DebugThirdPersonCam && !s_2dLocked) {
+                            s_2dLocked      = 1;
+                            s_2dLockHeading = Q12_ANGLE_NORM_U(camYaw + stickYaw + Q12_ANGLE(360.0f));
+                            s_2dLockStick   = stickYaw;
+                        }
 
                         if (s_2dLocked) {
                             q3_12 delta = Math_AngleNormalizeSigned(stickYaw - s_2dLockStick);
-                            if (ABS(delta) <= Q12_ANGLE(45.0f)) {
+                            /* 30 degrees with a held direction: every step of a D-pad or
+                             * keyboard is a new direction and is read off the picture, while
+                             * a stick still steers finely along the line it is on. */
+                            if (ABS(delta) <= (g_PcConfig.control2dHold ? Q12_ANGLE(30.0f) : Q12_ANGLE(45.0f))) {
                                 targetYaw = Q12_ANGLE_NORM_U(s_2dLockHeading + delta + Q12_ANGLE(360.0f));
                             } else {
                                 s_2dLocked = 0;
@@ -2013,7 +2416,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                          * magnitude stops mattering. Applies to 2D control under
                          * ANY camera, classic included. */
                         int stickSprint = !g_PcConfig.altButtonSprint &&
-                                          (lx * lx + ly * ly) >= (96 * 96);
+                                          (lx * lx + ly * ly) >= (PC_STICK_SPRINT_RADIUS * PC_STICK_SPRINT_RADIUS);
                         g_Player_IsRunning = cfgRun || stickSprint;
                     }
                     /* Travel along the MOVE vector (stick relative to the camera), NOT
@@ -2043,16 +2446,17 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                     int fpsIdleLook = 0;
                     if (g_PcFpsCam && !g_SysWork.playerCombat.isAiming)
                     {
-                        s32 held   = g_Controller0->heldBtnFlags;
-                        int moveIn = (g_sdlKeyboardState[SDL_SCANCODE_W] != 0) ||
-                                     (g_sdlKeyboardState[SDL_SCANCODE_A] != 0) ||
-                                     (g_sdlKeyboardState[SDL_SCANCODE_S] != 0) ||
-                                     (g_sdlKeyboardState[SDL_SCANCODE_D] != 0) ||
-                                     (held & (ControllerFlag_LStickUp   | ControllerFlag_LStickDown  |
-                                              ControllerFlag_LStickLeft | ControllerFlag_LStickRight |
-                                              ControllerFlag_DpadUp     | ControllerFlag_DpadDown    |
-                                              ControllerFlag_DpadLeft   | ControllerFlag_DpadRight));
-                        fpsIdleLook = !moveIn;
+                        fpsIdleLook = !Pc_AltCamMoveInput();
+                    }
+                    /* Turn Left/Right at the classic turn rate. */
+                    {
+                        const s32 held = g_Controller0->heldBtnFlags;
+                        const int turn = ((held & ControllerFlag_DpadRight) ? 1 : 0) - ((held & ControllerFlag_DpadLeft) ? 1 : 0);
+
+                        if (turn != 0)
+                        {
+                            g_TpsCamYaw = Q12_ANGLE_NORM_U(g_TpsCamYaw + turn * turnSpeed + Q12_ANGLE(360.0f));
+                        }
                     }
                     if (fpsIdleLook)
                     {
@@ -2073,17 +2477,24 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                      * dropped-input frame (a preload frame hitch) reads as "released" and
                      * fires the skid-stop "ran into a wall" smack while forward is still held.
                      * Keep bit1, OR the current input into bit0 — matches the |= at ~9941. */
-                    /* Camera-relative movement from the global input system:
-                     * legacy WASD + bound d-pad keys (arrows) + controller left
-                     * stick all drive forward/back/strafe in Harry's (== camera)
-                     * frame. Right stick / mouse own the look (handled in the
-                     * camera). */
+                    /* Camera-relative movement, all of it from the binds (it used
+                     * to read W, A, S and D outright, and took Turn for a second
+                     * pair of strafe keys): Move Up/Down and the left stick walk,
+                     * Sidestep and the stick's sideways push strafe, Turn
+                     * Left/Right turn the camera above, and Harry with it. Right
+                     * stick and mouse own the look (handled in the camera). The
+                     * d-pad bits are the Turn binds or a controller's d-pad;
+                     * Joy_ControllerDataUpdate copies them into the stick flags,
+                     * so a stick flag counts as the stick only without them. */
                     {
+                        const s_ControllerConfig* cfg = &g_GameWorkPtr->config.controllerConfig;
                         s32  held  = g_Controller0->heldBtnFlags;
-                        int  fwd   = (g_sdlKeyboardState[SDL_SCANCODE_W] != 0) || (held & (ControllerFlag_LStickUp    | ControllerFlag_DpadUp));
-                        int  back  = (g_sdlKeyboardState[SDL_SCANCODE_S] != 0) || (held & (ControllerFlag_LStickDown  | ControllerFlag_DpadDown));
-                        int  left  = (g_sdlKeyboardState[SDL_SCANCODE_A] != 0) || (held & (ControllerFlag_LStickLeft  | ControllerFlag_DpadLeft));
-                        int  right = (g_sdlKeyboardState[SDL_SCANCODE_D] != 0) || (held & (ControllerFlag_LStickRight | ControllerFlag_DpadRight));
+                        int  turnL = (held & ControllerFlag_DpadLeft)  != 0;
+                        int  turnR = (held & ControllerFlag_DpadRight) != 0;
+                        int  fwd   = (held & (ControllerFlag_LStickUp   | ControllerFlag_DpadUp))   != 0;
+                        int  back  = (held & (ControllerFlag_LStickDown | ControllerFlag_DpadDown)) != 0;
+                        int  left  = (held & cfg->stepLeft)  || ((held & ControllerFlag_LStickLeft)  && !turnL);
+                        int  right = (held & cfg->stepRight) || ((held & ControllerFlag_LStickRight) && !turnR);
 
                         g_Player_IsMovingForward     = (g_Player_IsMovingForward & 0x2) | (fwd ? 1 : 0);
                         g_Player_IsMovingBackward    = back  ? 1 : 0;
@@ -2113,7 +2524,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                                 /* altcam_button_sprint: only the bound run control
                                  * sprints; a full stick push stays a walk. */
                                 int stickSprint = !g_PcConfig.altButtonSprint &&
-                                                  (lx * lx + ly * ly) >= (96 * 96);
+                                                  (lx * lx + ly * ly) >= (PC_STICK_SPRINT_RADIUS * PC_STICK_SPRINT_RADIUS);
                                 g_Player_IsRunning = cfgRun || stickSprint;
                             }
                             else
@@ -2338,12 +2749,16 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                                              : PC_SHIM_RUN_SPEED(Map_SpeedZoneTypeGet(player->position.vx,
                                                                                       player->position.vz));
                         else
-                            D_800C4550 = Q12(1.5f);
+                            D_800C4550 = Pc_ShimWalkSpeed(Q12(1.5f));
 #else
                         D_800C4550 = g_Player_IsRunning ? Q12(3.0f) : Q12(1.5f);
 #endif
                     } else if (g_Player_IsMovingBackward) {
+#ifdef SH_PC_PORT
+                        D_800C4550 = Pc_ShimWalkSpeed(Q12(-1.5f));
+#else
                         D_800C4550 = Q12(-1.5f);
+#endif
                     } else {
                         D_800C4550 = Q12(0.0f);
                     }
@@ -2637,6 +3052,15 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                      * sprint-cancel below drops aim while running. */
                     aimHeld  = (g_Controller0->heldBtnFlags & aimBtn)  != 0;
                     fireHeld = (g_Controller0->heldBtnFlags & fireBtn) != 0;
+                    {
+                        /* Rear Look (TPS/OTS, held) and aiming are exclusive:
+                         * the camera faces behind Harry, so an aim would point
+                         * away from what the player sees. Only aim is refused;
+                         * the aim button's other uses read g_Controller0 as is. */
+                        extern int g_PcRearLookActive;
+                        if (g_PcRearLookActive)
+                            aimHeld = false;
+                    }
 
                     /* Free-aim (OTS/TPS): a ranged weapon stays aimed while running
                      * (move+aim+shoot). Walk speed is forced at the move-speed site
@@ -2828,6 +3252,52 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                     }
                     /* Aiming outside the alternate cameras keeps whatever the
                      * original path set — classic is not this shim's business. */
+                }
+
+                /* Katana lunge. Retail's Player_LowerBodyUpdate (case Attack)
+                 * steps the stab forward through moveSpeed, and the alternate
+                 * cameras never run that machine, so the katana stood still in
+                 * all of them. Same numbers and triggers: the tap stab on its
+                 * first Attack tick (stateStep 0, which nothing else advances
+                 * here), the hold thrust once the swing passes its hit
+                 * keyframe; 0x444 per tick in Attack, the aim rate after. */
+                if (g_DebugThirdPersonCam)
+                {
+                    static q19_12 s_pcKatanaLunge = Q12(0.0f);
+                    int inAttack = (extra->lowerBodyState == PlayerLowerBodyState_Attack);
+                    s32 wa       = g_SysWork.playerCombat.weaponAttack;
+
+                    if (inAttack && wa < WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap) &&
+                        WEAPON_ATTACK_ID_GET(wa) == EquippedWeaponId_Katana)
+                    {
+                        if (wa == WEAPON_ATTACK(EquippedWeaponId_Katana, AttackInputType_Hold))
+                        {
+                            if (s_pcKatanaLunge == Q12(0.0f) &&
+                                extra->model.anim.keyframeIdx >= D_800C44F0[D_800AF220].field_4 + 7)
+                            {
+                                s_pcKatanaLunge = Q12(5.0f);
+                            }
+                        }
+                        else if (player->model.stateStep == 0 && !g_Player_IsAttacking)
+                        {
+                            s_pcKatanaLunge = Q12(5.0f);
+                        }
+                        if (player->model.stateStep == 0)
+                        {
+                            player->model.stateStep++;
+                        }
+                    }
+
+                    if (s_pcKatanaLunge != Q12(0.0f))
+                    {
+                        s_pcKatanaLunge -= TIMESTEP_SCALE_30_FPS(g_DeltaTime, inAttack ? 0x444 : Q12(0.4f));
+                        if (s_pcKatanaLunge < Q12(0.0f))
+                        {
+                            s_pcKatanaLunge = Q12(0.0f);
+                        }
+                        D_800C4550            = s_pcKatanaLunge;
+                        g_Player_HeadingAngle = Q12_ANGLE(0.0f);
+                    }
                 }
 
                 /* Trigger footstep sounds based on animation keyframes.
@@ -4507,7 +4977,7 @@ static void Pc_FreeAimGunUpperBody(s_SubCharacter* player, s_PlayerExtra* extra,
              * move rounds out of the inventory while the cheat is on. A reload
              * the player asks for by hand still works. */
             if (!isHyperBlaster && reserve > 0 &&
-                (reloadReq || (fireEdge && ammo == 0 && !g_PcInfiniteAmmo)))
+                (reloadReq || (fireEdge && ammo == 0 && !g_PcInfiniteAmmo && Pc_AutoReloadEnabled())))
             {
                 /* Begin reload: play the reload anim (blend->active track) from the
                  * proven per-weapon keyframes, firing locked out. */
@@ -4549,7 +5019,21 @@ static void Pc_FreeAimGunUpperBody(s_SubCharacter* player, s_PlayerExtra* extra,
                     if (!g_PcInfiniteAmmo)
                     {
                         g_SysWork.playerCombat.currentWeaponAmmo--;
+#ifdef SH_PC_PORT
+                        /* Through the cached index this took a round off whatever item
+                         * sat in that slot when the index was stale: see
+                         * pc_inventory_guard.c. */
+                        {
+                            s32 pcWeaponSlot = Pc_Inventory_WeaponSlot("fire");
+
+                            if (pcWeaponSlot >= 0)
+                            {
+                                g_SavegamePtr->items[pcWeaponSlot].count_1--;
+                            }
+                        }
+#else
                         g_SavegamePtr->items[g_SysWork.playerCombat.weaponInventoryIdx].count_1--;
+#endif
                     }
                     func_8005DC1C(g_Player_EquippedWeaponInfo.attackSfx, &player->position, Q8(0.5f), 0);
                 }
@@ -4573,7 +5057,7 @@ static void Pc_FreeAimGunUpperBody(s_SubCharacter* player, s_PlayerExtra* extra,
             else if (fireEdge && ammo == 0 && !g_PcInfiniteAmmo)
             {
                 /* Dry fire. Reaching here means the reload branch above declined
-                 * it — no reserve left — so this is the genuinely empty click,
+                 * it — no reserve left, or auto_reload off — so this is the empty click,
                  * and the native path plays it (Player_CombatAnimUpdate, the
                  * else of the same ammo test). This FSM replaces that function
                  * wholesale for the alternate cameras, so without this the gun
@@ -5255,7 +5739,21 @@ static bool Player_CombatAnimUpdate(s_SubCharacter* player, s_PlayerExtra* extra
                     if (!g_PcInfiniteAmmo)
                     {
                         g_SysWork.playerCombat.currentWeaponAmmo--;
+#ifdef SH_PC_PORT
+                        /* Through the cached index this took a round off whatever item
+                         * sat in that slot when the index was stale: see
+                         * pc_inventory_guard.c. */
+                        {
+                            s32 pcWeaponSlot = Pc_Inventory_WeaponSlot("fire");
+
+                            if (pcWeaponSlot >= 0)
+                            {
+                                g_SavegamePtr->items[pcWeaponSlot].count_1--;
+                            }
+                        }
+#else
                         g_SavegamePtr->items[g_SysWork.playerCombat.weaponInventoryIdx].count_1--;
+#endif
                     }
 
                     func_8005DC1C(g_Player_EquippedWeaponInfo.attackSfx, &player->position, Q8(0.5f), 0);
@@ -6100,9 +6598,21 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
                 playerTurn = (g_Player_IsTurningLeft != false) * 2;
             }
 
+#ifdef SH_PC_PORT
+            /* Left/Right picks the next target only while the lock-on aim anim
+             * holds its ready keyframe. PSX plays one keyframe a tick and stops
+             * exactly on field_6; at PC frame rates the hold parks a frame past
+             * it, so the exact test failed every frame and the press was thrown
+             * away: no target switching in the classic camera. Same
+             * reached-or-passed reading as SH_AIM_KF_REACHED. */
+            if ((extra->model.anim.status != ANIM_STATUS(HarryAnim_Unk29, true) || extra->model.anim.keyframeIdx < D_800C44F0[1].field_6) &&
+                (extra->model.anim.status != ANIM_STATUS(HarryAnim_Unk30, true) || extra->model.anim.keyframeIdx < D_800C44F0[2].field_6) &&
+                (extra->model.anim.status != ANIM_STATUS(HarryAnim_Unk32, true) || extra->model.anim.keyframeIdx < D_800C44F0[4].field_6))
+#else
             if ((extra->model.anim.status != ANIM_STATUS(HarryAnim_Unk29, true) || extra->model.anim.keyframeIdx != D_800C44F0[1].field_6) &&
                 (extra->model.anim.status != ANIM_STATUS(HarryAnim_Unk30, true) || extra->model.anim.keyframeIdx != D_800C44F0[2].field_6) &&
                 (extra->model.anim.status != ANIM_STATUS(HarryAnim_Unk32, true) || extra->model.anim.keyframeIdx != D_800C44F0[4].field_6))
+#endif
             {
                 playerTurn = 0;
                 player->properties.player.field_100++;
@@ -6114,6 +6624,9 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
 
             if (playerTurn != 0)
             {
+#ifdef SH_PC_PORT
+                s32 pcPrevTarget = g_Player_TargetNpcIdx;
+#endif
                 playerProps.flags &= ~PlayerFlag_Unk9;
                 player->properties.player.field_F4                 = g_Player_FlexRotationX;
 
@@ -6125,6 +6638,15 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
                 {
                     func_8005CD38(&g_Player_TargetNpcIdx, &playerProps.field_122, &g_SysWork.playerCombat, Q12(1.0f / 3.0f), Q12(3.0f), playerTurn);
                 }
+#ifdef SH_PC_PORT
+                /* Once per switch attempt (the state leaves AimTargetLock on either
+                 * outcome), so a test run says whether the gate opened and what the
+                 * selector answered: -1 = no candidate on that side with a clear
+                 * line of sight, which drops the lock as retail does. */
+                SH_DBG("[AIMSWITCH] dir=%s from npc %d -> %d (status=%d kf=%d)",
+                       (playerTurn == 1) ? "right" : "left", (int)pcPrevTarget, (int)g_Player_TargetNpcIdx,
+                       (int)extra->model.anim.status, (int)extra->model.anim.keyframeIdx);
+#endif
 
                 if (g_Player_TargetNpcIdx == NO_VALUE)
                 {
@@ -6436,7 +6958,10 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
                 {
                     case ANIM_STATUS(HarryAnim_Unk29, true):
                     case ANIM_STATUS(HarryAnim_Unk32, true):
-                        if (extra->model.anim.keyframeIdx == D_800C44F0[D_800AF220].field_6)
+                        /* Reached-or-passed on PC: the switch below completes on that
+                         * reading, so the snap has to fire on the same frames or the
+                         * body finishes the switch still turning. */
+                        if (SH_AIM_KF_REACHED(D_800C44F0[D_800AF220].field_6))
                         {
                             player->rotation.vy = temp_s1_2;
                         }
@@ -6765,14 +7290,28 @@ void Player_CombatStateUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0
      * (classic makes you stop to aim) — so aim never engaged and you just slowed
      * down. In TPS/OTS with a gun, treat a Run* upper body as Walk so it falls
      * into the aim-entry case and snaps to the ready pose, identical whether you
-     * started walking or running. Classic (g_DebugThirdPersonCam==0) untouched. */
-    if (g_DebugThirdPersonCam && g_Player_IsAiming &&
+     * started walking or running. Classic 2D movement also uses the shim:
+     * its Run* state cannot drain through the native lower-body machine until
+     * isAiming is set, so holding aim after a run leaves it stuck indefinitely.
+     * Allow the same handoff there, but keep classic tank controls unchanged. */
+    if ((g_DebugThirdPersonCam ||
+         (g_PcConfig.control2d && !g_PcFpsCam && !(g_SysWork.sysFlags & SysFlag_DemoActive))) &&
+        g_Player_IsAiming &&
         g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_KitchenKnife, AttackInputType_Tap) &&
         (g_SysWork.playerWork.extra.upperBodyState == PlayerUpperBodyState_RunForward ||
          g_SysWork.playerWork.extra.upperBodyState == PlayerUpperBodyState_RunRight ||
          g_SysWork.playerWork.extra.upperBodyState == PlayerUpperBodyState_RunLeft))
     {
         g_SysWork.playerWork.extra.upperBodyState = PlayerUpperBodyState_WalkForward;
+        /* Classic has no AimRunForward handler. Enter AimWalkForward below
+         * rather than adding the aim offset to the shim's RunForward state. */
+        if (!g_DebugThirdPersonCam &&
+            g_SysWork.playerWork.extra.lowerBodyState == PlayerLowerBodyState_RunForward)
+        {
+            g_SysWork.playerWork.extra.lowerBodyState = PlayerLowerBodyState_WalkForward;
+            player->model.stateStep = 0;
+            player->model.controlState = 0;
+        }
     }
 #endif
 
@@ -6875,7 +7414,15 @@ void Player_CombatStateUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0
                     extra->model.controlState                = 0;
                     player->properties.player.field_100 = 0;
 
+#ifdef SH_PC_PORT
+                    /* Retail fills the clip from the reserve the moment the gun is
+                     * raised, with no animation: every aim is a free, silent
+                     * reload, which makes the reload button and the dry-fire
+                     * reload meaningless. Kept only under auto_reload = 2. */
+                    if (g_SysWork.playerCombat.totalWeaponAmmo != 0 && g_PcConfig.autoReload == 2)
+#else
                     if (g_SysWork.playerCombat.totalWeaponAmmo != 0)
+#endif
                     {
                         if (g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap))
                         {
@@ -7285,9 +7832,16 @@ void Player_CombatStateUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0
 
                 if (g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap))
                 {
+                    /* With the automatic reload off this falls through to the
+                     * Attack state set above, whose empty-clip branch plays the
+                     * dry click, as it does with no reserve at all. */
                     if (g_SysWork.playerCombat.currentWeaponAmmo == 0 &&
                         INV_ITEM_GROUP(g_SavegamePtr->equippedWeapon) == InvItemGroup_GunWeapons &&
-                        g_SysWork.playerCombat.totalWeaponAmmo != 0)
+                        g_SysWork.playerCombat.totalWeaponAmmo != 0
+#ifdef SH_PC_PORT
+                        && Pc_AutoReloadEnabled()
+#endif
+                        )
                     {
                         g_SysWork.playerWork.extra.upperBodyState              = PlayerUpperBodyState_Reload;
                         playerProps.flags &= ~PlayerFlag_Unk9;
@@ -10511,6 +11065,18 @@ void Player_ReceiveDamage(s_SubCharacter* player, s_PlayerExtra* extra) // 0x800
         }
 
 #ifdef SH_PC_PORT
+        /* Ragdoll push: the knockback, damage and attacker are only valid
+         * here, before the hit-reaction states clear them. */
+        {
+            extern void Pc_SkinChara_NoteHit(const VECTOR3* knock, const VECTOR3* from, s32 amount);
+            Pc_SkinChara_NoteHit(&player->damage.position,
+                                 (player->field_40 >= 0 && player->field_40 < NPC_COUNT_MAX) ?
+                                     &g_SysWork.npcs[player->field_40].position : NULL,
+                                 player->damage.amount);
+        }
+#endif
+
+#ifdef SH_PC_PORT
         /* Randomizer score penalty: the damage actually deducted, after the
          * difficulty scaling above. No-op unless a run is live. */
         {
@@ -10807,12 +11373,19 @@ void func_8007D090(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINATE2* 
             break;
     }
 
+#ifdef SH_PC_PORT
+    if (Pc_MatchArmWeight() > 0 && g_SysWork.playerWork.extra.state < PlayerState_Unk58)
+    {
+        Pc_MatchArmPose();
+    }
+#else
     if (g_SysWork.enablePlayerMatchAnim && g_SysWork.playerWork.extra.state < PlayerState_Unk58)
     {
         func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightUpperArm], Q12_ANGLE(0.0f),   Q12_ANGLE(63.3f), Q12_ANGLE(-8.8f));
         func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightForearm],  Q12_ANGLE(-14.1f), Q12_ANGLE(22.5f), Q12_ANGLE(-30.8f));
         func_80044F14(&g_SysWork.playerBoneCoords[HarryBone_RightHand],     Q12_ANGLE(13.2f),  Q12_ANGLE(0.0f),  Q12_ANGLE(0.0f));
     }
+#endif
 }
 
 void Player_FlexRotationYReset(void) // 0x8007D6E0
@@ -11097,6 +11670,7 @@ void Player_CombatUpdate(s_SubCharacter* player, GsCOORDINATE2* coord) // 0x8007
                 if (_pitch > Q12_ANGLE(146.25f)) _pitch = Q12_ANGLE(146.25f);
                 unkAngle              = _pitch;
                 playerProps.field_122 = _pitch;
+                g_PcFreeAimPitch      = _pitch;
                 (void)g_TpsCamPitch;
                 D_800C4554 = NO_VALUE;
                 D_800C4556 = NO_VALUE;
@@ -11349,11 +11923,16 @@ void Game_PlayerInfoInit(void) // 0x8007E5AC
 
     itemGroupId = INV_ITEM_GROUP(g_SavegamePtr->equippedWeapon);
 
-    // Assign weapon that the player was holding when saving.
+    // Check the bound before reading an item: reserve ammo may be absent.
+    i = INV_ITEM_COUNT_MAX;
     if (itemGroupId == InvItemGroup_MeleeWeapons || itemGroupId == InvItemGroup_GunWeapons)
     {
-        for (i = 0; g_SavegamePtr->items[i].id_0 != g_SavegamePtr->equippedWeapon && i < INV_ITEM_COUNT_MAX; i++);
+        for (i = 0; i < INV_ITEM_COUNT_MAX && g_SavegamePtr->items[i].id_0 != g_SavegamePtr->equippedWeapon; i++);
+    }
 
+    // Assign the saved weapon only if it exists in the inventory.
+    if (i < INV_ITEM_COUNT_MAX)
+    {
         g_SysWork.playerCombat.weaponAttack        = g_SavegamePtr->equippedWeapon + InvItemId_KitchenKnife;
         g_SysWork.playerCombat.currentWeaponAmmo  = g_SavegamePtr->items[i].count_1;
         g_SysWork.playerCombat.weaponInventoryIdx = i;
@@ -11365,7 +11944,7 @@ void Game_PlayerInfoInit(void) // 0x8007E5AC
         else
         {
             for (i = 0;
-                 g_SavegamePtr->items[i].id_0 != (g_SavegamePtr->equippedWeapon + InvItemId_HealthDrink) && i < INV_ITEM_COUNT_MAX;
+                 i < INV_ITEM_COUNT_MAX && g_SavegamePtr->items[i].id_0 != (g_SavegamePtr->equippedWeapon + InvItemId_HealthDrink);
                  i++);
 
             if (i == INV_ITEM_COUNT_MAX)
@@ -11380,6 +11959,13 @@ void Game_PlayerInfoInit(void) // 0x8007E5AC
     }
     else
     {
+        if (itemGroupId == InvItemGroup_MeleeWeapons || itemGroupId == InvItemGroup_GunWeapons)
+        {
+            // A missing saved weapon must not leave an invalid inventory index.
+            g_SavegamePtr->equippedWeapon = InvItemId_Unequipped;
+            g_Inventory_EquippedItem      = InvItemId_Unequipped;
+        }
+
         g_SysWork.playerCombat.weaponAttack        = NO_VALUE;
         g_SysWork.playerCombat.currentWeaponAmmo  = 0;
         g_SysWork.playerCombat.totalWeaponAmmo    = 0;
@@ -11579,15 +12165,16 @@ void GameFs_PlayerMapAnimLoad(s32 mapIdx) // 0x8007EB64
                  * the overlay's link base (USA 0x800C9578), so PSX_ADDR converts
                  * the stored pointer directly. */
                 u32 psxField38 = *(u32*)((u8*)g_OvlDynamic + 0x3C);
-                /* EUR overlays are linked for base 0x800CB370, JAP (Rev 1/2)
-                 * for 0x800CBBD0, but both load at the US base 0x800C9578 —
+                /* EUR overlays are linked for base 0x800CB370, JAP Rev 0 for
+                 * 0x800CBAA8 and Rev 1/2 for 0x800CBBD0, but all load at
+                 * the US base 0x800C9578 —
                  * rebase overlay-internal pointers by the link delta or they
                  * resolve past the real table. */
                 if (g_GameRegion == Region_EUR && psxField38 >= 0x800CB370u) {
                     psxField38 -= 0x800CB370u - 0x800C9578u;
                 }
-                else if (g_GameRegion == Region_JPN && psxField38 >= 0x800CBBD0u) {
-                    psxField38 -= 0x800CBBD0u - 0x800C9578u;
+                else if (g_GameRegion == Region_JPN && psxField38 >= PcPort_GetJpnOverlayLinkBase()) {
+                    psxField38 -= PcPort_GetJpnOverlayLinkBase() - 0x800C9578u;
                 }
                 else if (g_GameRegion == Region_USA) {
                     /* A REBUILT USA disc (Brazilian re-translation) relinks each
@@ -12046,6 +12633,13 @@ void Player_Controller(void) // 0x8007F32C
     {
         g_Player_IsAiming = g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.aim;
     }
+#ifdef SH_PC_PORT
+    {
+        extern int g_PcRearLookActive;
+        if (g_PcRearLookActive)
+            g_Player_IsAiming = false;
+    }
+#endif
 
     if (g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap) &&
         g_SysWork.playerWork.extra.lowerBodyState >= PlayerLowerBodyState_Aim
