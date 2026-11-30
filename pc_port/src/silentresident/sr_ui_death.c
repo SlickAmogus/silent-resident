@@ -21,6 +21,7 @@
 #include "game.h"
 #include "bodyprog/bodyprog.h"
 #include "bodyprog/map/map.h"
+#include "bodyprog/events/radio.h"
 
 #include "sr.h"
 #include "sr_ui_internal.h"
@@ -173,6 +174,8 @@ static void gameover_enter(void)
     if (g_GameWork.autosave.continueCount < 99)
         g_GameWork.autosave.continueCount++;
     MainMenu_SelectedOptionIdxReset();
+    /* Vanilla step 5 stops it; the RE display replaces that step. */
+    Game_RadioSoundStop();
     g_SrUiDeath.hosted = 1;
     SH_DBG("[SR] GameOver hosted by the RE death display (continues %d)", g_GameWork.autosave.continueCount);
 }
@@ -185,6 +188,7 @@ static void gameover_leave(int request)
     g_SrUiDeath.hosted = 0;
     g_SrUiDeath.request = 0;
     g_SrPlayer.deathStage = 0;
+    Game_RadioSoundStop();
     SrPad_Prime();
     SrCore_ReleaseWorld();
     SH_DBG("[SR] RE title chose %s -> warm boot", request == 2 ? "LOAD GAME" : "NEW GAME");
@@ -236,7 +240,9 @@ int Sr_TitleUpdate(void)
 
     if (!s->active)
     {
-        if (!SrData_Exists("Data/TITLE.PIX"))
+        char custom[512];
+
+        if (!SrData_Exists("Data/TITLE.PIX") && !SrUiGl_TitleOverridePath(custom, sizeof(custom)))
         {
             static int warned;
             if (!warned)
@@ -321,7 +327,7 @@ void SrUiTitle_Draw(int option, int32_t fade)
 
     SrUiGl_FillScreen(0.0f, 0.0f, 0.0f, 1.0f);
     if (title)
-        SrUiGl_Sprite(title, 0, 0, 320, 240, 0.0f, 0.0f);
+        SrUiGl_Blit(title, 0, 0, title->w, title->h, 0.0f, 0.0f, 320.0f, 240.0f, 0, 1.0f, 1.0f, 1.0f, 1.0f);
     if (press)
     {
         /* TitleScreen.cpp g_titleTextPosTableUsa crops. */

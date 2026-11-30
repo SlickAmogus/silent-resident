@@ -60,6 +60,23 @@ Run `SilentHillPC.exe`. After the logos you land on the Resident Evil title, whi
 - **Finishing Silent Hill enemies:** stand next to a knocked-down Silent Hill enemy and press fire (without aiming) or action to stamp on it.
 - **Zombies:** each room spawns some RE zombies. Save rooms never get any. They grab and bite, so mash directions and buttons to break free. A close shotgun blast can take a head off, and a shotgun aimed low can take their legs and leave them crawling.
 
+### Walkthrough: the Otherworld hospital to the Lisa scene
+
+You start on 3F with the hospital maps already in your inventory. Every item below is used with **USE** in the RE status screen while you stand at the spot.
+
+1. **3F:** pick up the **Plate of Turtle**, the **Plate of Cat** and the **Blood Pack**.
+2. **2F:** in the room with the bloodsucker, USE the **Blood Pack** to stop it, then take the **Plate of Hatter**.
+3. **1F:** take the **Plate of Queen**.
+4. **2F, the plates door:** USE the plates in the order Turtle, Hatter, Cat, Queen. Past the door are the **Disinfecting Alcohol**, the **Lighter** and the **Basement Storeroom Key**. Free up slots first, because there is no item box in the basement.
+5. **Basement:** USE the key on the storeroom, push the cabinet, then USE the **Alcohol** and then the **Lighter** on the vines. Take the **Examination Room Key** behind them.
+6. **1F:** USE the key on the Examination Room door and go in. The Lisa scene follows.
+
+The elevator connects the floors. The item boxes are in Room 302 and at the 1F save point.
+
+### Custom title screen
+
+Put a PNG at `pc_port/build/gamedata/silentresident/title.png` and it replaces RE1's title background (`Data/TITLE.PIX` in your RE1 copy). Any size works: it is stretched to the 4:3 title frame, so 640x480 or 1280x960 is a good size. "PRESS ANY BUTTON", the menu and the copyright lines are a separate layer (`Data/t_press.tim`) drawn over it, near the bottom, so keep that area clear. Delete the file to go back to the original.
+
 ### Settings (`config.cfg`)
 
 | Key | Default | What it does |

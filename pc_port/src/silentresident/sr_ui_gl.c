@@ -16,6 +16,7 @@
  * sprites plus per-pixel ECG lines.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -470,6 +471,66 @@ static SrUiTex s_tex[SRT_COUNT];
 static int     s_texTried[SRT_COUNT];
 static int     s_iconCount[2];
 
+extern const char* PcPort_GetGameDataPath(void);
+extern unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* comp,
+                                            int req_comp);
+extern void stbi_image_free(void* retval_from_stbi_load);
+
+/* The title background can be the player's own art instead of RE1's: any PNG
+ * size, stretched over the 320x240 frame and filtered, since it is usually
+ * drawn larger than RE's pixels. Not RE data, so it lives outside re1_path. */
+int SrUiGl_TitleOverridePath(char* out, size_t outSize)
+{
+    const char* gd = PcPort_GetGameDataPath();
+    FILE*       f;
+
+    snprintf(out, outSize, "%s/silentresident/title.png", (gd != NULL && gd[0] != '\0') ? gd : "gamedata");
+    f = fopen(out, "rb");
+    if (f == NULL)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
+static int srui_title_override(void)
+{
+    char           path[512];
+    int            w = 0, h = 0, comp = 0;
+    unsigned char* rgba = NULL;
+    unsigned char* buf;
+    FILE*          f;
+    long           size;
+
+    if (!SrUiGl_TitleOverridePath(path, sizeof(path)))
+        return 0;
+    f = fopen(path, "rb");
+    if (f == NULL)
+        return 0;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    buf = (size > 0) ? (unsigned char*)malloc((size_t)size) : NULL;
+    if (buf != NULL && fread(buf, 1, (size_t)size, f) == (size_t)size)
+        rgba = stbi_load_from_memory(buf, (int)size, &w, &h, &comp, 4);
+    free(buf);
+    fclose(f);
+    if (rgba == NULL || w <= 0 || h <= 0)
+    {
+        SH_DBG("[SR] ui: %s is not a readable PNG - using TITLE.PIX", path);
+        if (rgba != NULL)
+            stbi_image_free(rgba);
+        return 0;
+    }
+    s_tex[SRT_TITLE].id = SrUiGl_Upload(rgba, w, h);
+    s_tex[SRT_TITLE].w  = w;
+    s_tex[SRT_TITLE].h  = h;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    stbi_image_free(rgba);
+    SH_DBG("[SR] ui: title background from %s (%dx%d)", path, w, h);
+    return 1;
+}
+
 const SrUiTex* SrUiGl_Tex(int which)
 {
     SrImage img;
@@ -482,6 +543,8 @@ const SrUiTex* SrUiGl_Tex(int which)
     if (s_texTried[which] || !s_inFrame)
         return NULL;
     s_texTried[which] = 1;
+    if (which == SRT_TITLE && srui_title_override())
+        return &s_tex[which];
 
     memset(&img, 0, sizeof(img));
     switch (kTexDesc[which].kind)

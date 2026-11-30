@@ -71,6 +71,8 @@ void SrUiGl_Blit(const SrUiTex* t, int u, int v, int w, int h, float x, float y,
                  int flags, float r, float g, float b, float a);
 /* 1:1 opaque sprite. */
 void SrUiGl_Sprite(const SrUiTex* t, int u, int v, int w, int h, float x, float y);
+/* 1 and the path when <gamedata>/silentresident/title.png replaces TITLE.PIX. */
+int  SrUiGl_TitleOverridePath(char* out, size_t outSize);
 void SrUiGl_Rect(float x, float y, float w, float h, float r, float g, float b, float a);
 /* Inclusive 1-px line (PIL ImageDraw.line semantics, which Duke's ECG frames used). */
 void SrUiGl_Line(int x0, int y0, int x1, int y1, float r, float g, float b, float a);

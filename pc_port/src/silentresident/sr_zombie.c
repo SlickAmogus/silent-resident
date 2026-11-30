@@ -336,6 +336,12 @@ static void z_sync_npc(SrZombie* z)
 
     npc->rotation.vy = (q3_12)Sr_ShYawFromRe(z->angle);
     npc->health      = alive ? Q12((z->health > 0) ? z->health : 1) : Q12(0.0f);
+    /* The radio tracks any npc whose health is not negative (npc_main.c:563),
+     * so a corpse at 0 hissed for as long as it lay in the room. */
+    if (alive)
+        npc->flags &= ~CharaFlag_NoRadioStatic;
+    else
+        npc->flags |= CharaFlag_NoRadioStatic;
     npc->collision.state = alive ? CharaCollisionState_Npc : CharaCollisionState_Ignore;
     npc->collision.box.top = (z->prone || !alive) ? Q12(-0.5f) : Q12(-1.6f);
     npc->model.anim.flags |= AnimFlag_Visible;

@@ -76,14 +76,15 @@ void Sr_DemoGear(void)
     if (!Sr_DemoActive())
         return;
 
-    /* Six carried, two slots free for the hospital's keys and pickups. */
+    /* Five carried, three free: the basement leg (no item box there) needs
+     * the storeroom key, the alcohol and the lighter at once. The ribbons wait
+     * in the box beside the typewriter. */
     memset(g_SrInv.slot, 0, sizeof(g_SrInv.slot));
     demo_slot(&g_SrInv.slot[n++], SR_IT_BERETTA, 15);
     demo_slot(&g_SrInv.slot[n++], SR_IT_CLIP, 30);
     demo_slot(&g_SrInv.slot[n++], SR_IT_SHOTGUN, 6);
     demo_slot(&g_SrInv.slot[n++], SR_IT_SHELLS, 14);
     demo_slot(&g_SrInv.slot[n++], SR_IT_GREEN_HERB, 1);
-    demo_slot(&g_SrInv.slot[n++], SR_IT_INK_RIBBON, ribbons > SR_STACK_MAX ? SR_STACK_MAX : ribbons);
     g_SrInv.used     = (uint8_t)n;
     g_SrInv.equipped = 0;
 
@@ -94,7 +95,21 @@ void Sr_DemoGear(void)
     demo_slot(&g_SrInv.box[b++], SR_IT_FAID_SPRAY, 1);
     demo_slot(&g_SrInv.box[b++], SR_IT_CLIP, 30);
     demo_slot(&g_SrInv.box[b++], SR_IT_SHELLS, 14);
+    demo_slot(&g_SrInv.box[b++], SR_IT_INK_RIBBON, ribbons > SR_STACK_MAX ? SR_STACK_MAX : ribbons);
+
+    /* The hospital maps are picked up in the normal hospital (map3_s00/s01),
+     * which the demo skips, and without them the Otherworld floors have no
+     * map at all. Paper maps 16 and 17 and what picking them up adds
+     * (bodyprog_80085D78.c:1212-1221); the pickup flags keep the normal
+     * hospital (map3_s06) from offering them again. */
+    if (g_SavegamePtr != NULL)
+    {
+        g_SavegamePtr->paperMapFlags |= (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 21) |
+                                        (1 << 22) | (1 << 23);
+        Savegame_EventFlagSet(EventFlag_M3S00_PickupMap);
+        Savegame_EventFlagSet(EventFlag_M3S01_PickupMap);
+    }
 
     SrCtl_SyncWeaponModel();
-    SH_DBG("[SR] demo: Otherworld hospital loadout, %d carried, %d boxed, Beretta equipped", n, b);
+    SH_DBG("[SR] demo: Otherworld hospital loadout, %d carried, %d boxed, Beretta equipped, hospital maps", n, b);
 }
